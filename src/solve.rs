@@ -16,9 +16,10 @@ use std::time::Instant;
 /// Opponent reach in total and per card.
 type Sums = (f32, [f32; 52]);
 
-// DCFR (Brown and Sandholm 2019): alpha 1.5, beta 0, gamma 2
+// DCFR (Brown and Sandholm 2019) with alpha 1.5, beta 0 and gamma 3. The
+// paper's gamma of 2 takes about 5% more iterations on the bench spots.
 const ALPHA: f64 = 1.5;
-const GAMMA: f64 = 2.0;
+const GAMMA: f64 = 3.0;
 
 /// What an iteration keeps of the positive regrets, the negative regrets and
 /// the strategy sums before it adds to them.

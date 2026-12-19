@@ -23,8 +23,8 @@ that app.
 - Flop, turn and river spots. A flop spot deals every turn and river card,
   a turn spot every river card. Preflop spots are not supported.
 - The whole tree is held in memory, so wide ranges with many bet sizes need
-  more memory and time. `max_memory_mb` guards against trees that are too
-  large, and `chop-solver estimate` sizes a spot before solving it. A flop
+  more memory and time. `max_memory_mb` refuses spots that would need more
+  memory, and `chop-solver estimate` sizes a spot before solving it. A flop
   spot with wide ranges and one bet and raise size per street needs about
   2.8 GB, or 1.7 GB with `"storage": "i16"`.
 
@@ -64,9 +64,9 @@ It sizes the spot's tree without building it:
 {"tree_nodes": 922164, "cells_mb": 1559.2, "total_mb": 1746.0, "fits": false, "seconds_per_iteration": 2.09}
 ```
 
-`cells_mb` is what `max_memory_mb` limits, and `fits` says whether the tree
-is within it. `total_mb` adds the tree's nodes and showdown tables, and runs
-about 20% under the peak resident memory. `seconds_per_iteration` is a rough
+`total_mb` is the regrets and strategy sums (`cells_mb`), the tree's nodes
+and the showdown tables. It is what `max_memory_mb` limits, and `fits` says
+whether the spot is within it. Peak resident memory runs about 20% over it. `seconds_per_iteration` is a rough
 guide for two threads on an Apple M5, exploitability checks included.
 
 A river spot:
@@ -170,7 +170,7 @@ has behind at the start of the street.
 | `threads` | no | Threads for the CLI. Default 2. |
 | `allin_threshold` | no | A bet or raise that puts in at least this share of the stack becomes an all-in. Default 0.95. |
 | `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
-| `max_memory_mb` | no | Refuse trees that would need more memory than this. Default 1024. |
+| `max_memory_mb` | no | Refuse spots whose tree, regrets, strategy sums and showdown tables would need more memory than this. Default 1024. |
 | `isomorphism` | no | Where two suits can be swapped without changing the board or either range, turn and river cards that differ only by that swap share one subtree. Default `true`. |
 | `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
 | `lines` | no | Decisions to report, see below. |
@@ -184,6 +184,8 @@ A bet menu:
 | `raise` | Raise sizes as percents of the pot after calling. |
 | `donk` | Turn menu of a flop spot, or river menu of a flop or turn spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the street before, in place of `bet`. |
 | `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
+| `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1, and a raise below a legal min-raise is skipped unless it is all-in. |
+| `bet_geometric` | Whether to offer the bet that, made at the same share of the pot on every street left, gets the shorter stack all in by the river. Default `false`. |
 | `allin` | Whether an all-in is always offered. Default `true`. |
 
 Input that is malformed or would build an unreasonable tree is refused

@@ -25,6 +25,14 @@ pub struct Menu {
     /// the exact raise a player faced.
     #[serde(default)]
     pub raise_chips: Vec<f32>,
+    /// Raises as a multiple of the opponent's bet or raise: 2.5 raises to
+    /// 2.5 times what the opponent has put in on this street.
+    #[serde(default)]
+    pub raise_x: Vec<f32>,
+    /// Whether to offer the bet that, made at the same share of the pot on
+    /// every street left, puts the shorter stack all in by the river.
+    #[serde(default)]
+    pub bet_geometric: bool,
     /// Whether an all-in is always offered.
     #[serde(default = "yes")]
     pub allin: bool,
@@ -60,7 +68,7 @@ const MAX_LINES: usize = 64;
 impl Menu {
     fn validate(&self, street: &str) -> Result<(), String> {
         if self.bet.len() + self.bet_chips.len() > MAX_SIZES
-            || self.raise.len() + self.raise_chips.len() > MAX_SIZES
+            || self.raise.len() + self.raise_x.len() + self.raise_chips.len() > MAX_SIZES
         {
             return Err(format!(
                 "the {street} menu has more than {MAX_SIZES} sizes of one kind"
@@ -90,6 +98,9 @@ impl Menu {
         }
         if self.raise_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
             return Err(format!("{street} raise_chips must be positive"));
+        }
+        if self.raise_x.iter().any(|x| !x.is_finite() || *x <= 1.0) {
+            return Err(format!("{street} raise_x multiples must be more than 1"));
         }
         Ok(())
     }
@@ -199,7 +210,8 @@ pub struct Spot {
     /// Stop after this many seconds even if the target isn't reached.
     #[serde(default)]
     pub max_seconds: Option<f64>,
-    /// Refuse a tree whose regrets and strategy sums would need more memory.
+    /// Refuse a spot whose tree, regrets, strategy sums and showdown tables
+    /// would need more memory.
     #[serde(default = "default_memory")]
     pub max_memory_mb: usize,
     /// Whether river cards that differ only by a swap of two suits, which
@@ -239,6 +251,22 @@ mod tests {
         let ok = r#"{"bet":[50],"raise":[100,200,300,400,500],"raise_chips":[1,2,3,4,5]}"#;
         let over = r#"{"bet":[50],"raise":[100,200,300,400,500],"raise_chips":[1,2,3,4,5,6]}"#;
         assert!(spot(ok).validate().is_ok());
+        assert!(spot(over).validate().is_err());
+    }
+
+    #[test]
+    fn raise_x_must_be_more_than_one() {
+        assert!(spot(r#"{"bet":[50],"raise_x":[2.5]}"#).validate().is_ok());
+        assert!(spot(r#"{"bet":[50],"raise_x":[1]}"#).validate().is_err());
+        assert!(spot(r#"{"bet":[50],"raise_x":[0.5]}"#).validate().is_err());
+        let mut nan = spot(r#"{"bet":[50]}"#);
+        nan.river.raise_x = vec![f32::NAN];
+        assert!(nan.validate().is_err());
+    }
+
+    #[test]
+    fn raise_x_shares_the_raise_size_limit() {
+        let over = r#"{"bet":[50],"raise":[100,200,300],"raise_x":[2,3,4],"raise_chips":[1,2,3,4,5]}"#;
         assert!(spot(over).validate().is_err());
     }
 }

@@ -1161,6 +1161,9 @@ fn prepare(spot: &Spot) -> Result<(Game, Street), String> {
     if street != Street::River && spot.turn.is_none() {
         return Err("a flop or turn spot needs a turn menu".into());
     }
+    if street != Street::Flop && (spot.flop.is_some() || spot.flop_ip.is_some()) {
+        return Err("flop menus need a flop spot: give a three-card board".into());
+    }
     if street == Street::River && spot.river.donk.is_some() {
         return Err("donk sizes need a flop or turn spot: on a river spot, use the river bet sizes".into());
     }
@@ -1174,10 +1177,10 @@ fn prepare(spot: &Spot) -> Result<(Game, Street), String> {
 #[derive(Debug, Serialize)]
 pub struct Estimate {
     pub tree_nodes: usize,
-    /// Megabytes of regrets and strategy sums, which `max_memory_mb` limits.
+    /// Megabytes of regrets and strategy sums.
     pub cells_mb: f64,
-    /// Megabytes the whole solve holds: the cells, the nodes and the
-    /// showdown tables.
+    /// Megabytes the solve holds, which `max_memory_mb` limits: the cells,
+    /// the nodes and the showdown tables.
     pub total_mb: f64,
     /// Whether the tree fits `max_memory_mb` and the node limit.
     pub fits: bool,
@@ -1197,13 +1200,14 @@ pub fn estimate(spot: &Spot) -> Result<Estimate, String> {
     let (game, street) = prepare(spot)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
     let mut counter = Builder::counter(spot, street, sizes, &game.next);
+    counter.table_bytes = game.table_bytes();
     counter.build();
     let mb = |bytes: usize| bytes as f64 / (1 << 20) as f64;
     let units = (counter.cells + counter.terminal_combos) as f64;
     Ok(Estimate {
         tree_nodes: counter.nodes,
         cells_mb: mb(counter.bytes),
-        total_mb: mb(counter.bytes + counter.node_bytes + game.table_bytes()),
+        total_mb: mb(counter.bytes + counter.node_bytes + counter.table_bytes),
         fits: !counter.over_budget,
         seconds_per_iteration: units
             * 1e-9
@@ -1222,6 +1226,7 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     let (game, street) = prepare(spot)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
     let mut builder = Builder::new(spot, street, sizes, &game.next);
+    builder.table_bytes = game.table_bytes();
     let mut root = builder.build();
     if builder.over_budget {
         return Err(format!(

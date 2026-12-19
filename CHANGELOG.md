@@ -18,6 +18,8 @@
 - `"storage": "i16"` keeps regrets and strategy sums in 16 bits, for
   a little over half the memory. The default stays `"f32"`, and its results are
   unchanged.
+- `raise_x` raises to a multiple of the bet faced, and `bet_geometric` offers
+  the bet that gets all in by the river at an even share of the pot.
 
 ## 0.2.0 (2026-12-18)
 

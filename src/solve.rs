@@ -41,8 +41,31 @@ pub struct Game {
     /// For each combo, the index of the same two cards in the other range.
     twin: [Vec<i32>; 2],
     tables: Vec<Option<Table>>,
+    /// Each player's (combo, card) pairs for `card_sums`: every card's first
+    /// combo, then every card's second, and so on.
+    held: [Vec<(u16, u8)>; 2],
     /// Cards a chance node can deal to one pair of hands.
     deals: f32,
+}
+
+/// The (combo, card) pairs of `combos`, a card's combos in order but the
+/// cards interleaved, so sums per card don't wait on one another.
+fn interleave(combos: &[Combo]) -> Vec<(u16, u8)> {
+    let mut by_card: Vec<Vec<u16>> = vec![Vec::new(); 52];
+    for (i, c) in combos.iter().enumerate() {
+        by_card[c.cards[0] as usize].push(i as u16);
+        by_card[c.cards[1] as usize].push(i as u16);
+    }
+    let longest = by_card.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out = Vec::with_capacity(2 * combos.len());
+    for step in 0..longest {
+        for (card, list) in by_card.iter().enumerate() {
+            if let Some(&i) = list.get(step) {
+                out.push((i, card as u8));
+            }
+        }
+    }
+    out
 }
 
 impl Game {
@@ -67,10 +90,12 @@ impl Game {
                 })
                 .collect()
         });
+        let held = [interleave(&combos[0]), interleave(&combos[1])];
         let mut game = Game {
             pot: spot.pot,
             combos,
             twin,
+            held,
             tables: (0..53).map(|_| None).collect(),
             deals: 0.0,
         };
@@ -125,14 +150,15 @@ impl Game {
 
     /// Opponent reach in total and per card, for card removal.
     fn card_sums(&self, opp: usize, reach: &[f32]) -> Sums {
-        let mut per_card = [0.0f32; 52];
         let mut total = 0.0;
-        for (c, &r) in self.combos[opp].iter().zip(reach) {
+        for &r in &reach[..self.combos[opp].len()] {
             total += r;
-            per_card[c.cards[0] as usize] += r;
-            per_card[c.cards[1] as usize] += r;
         }
-        (total, per_card)
+        let mut per_card = [0.0f32; 64];
+        for &(i, card) in &self.held[opp] {
+            per_card[card as usize & 63] += reach[i as usize];
+        }
+        (total, per_card[..52].try_into().expect("52 cards"))
     }
 
     /// Opponent reach that doesn't share a card with combo `h` of player `t`.

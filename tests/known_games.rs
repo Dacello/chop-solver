@@ -119,20 +119,22 @@ fn sixteen_bit_storage_matches_full_precision() {
                 "turn": {{"bet": [33, 66, 125], "raise": [300]}},
                 "river": {{"bet": [66], "raise": [300]}},
                 "target_exploitability": 0.05, "max_iterations": 4000, "threads": 2,
-                "storage": "{storage}", "lines": [[]]}}"#
+                "storage": "{storage}", "lines": [[], ["check", "bet:6.6"]]}}"#
         ));
         solve(&s).unwrap()
     };
     let (full, half) = (solved("f32"), solved("i16"));
     assert!(half.exploitability_pct <= 0.05, "{}", half.exploitability_pct);
-    let pairs = full.nodes[0].combos.iter().zip(&half.nodes[0].combos);
-    let mut worst = 0.0f32;
-    for (a, b) in pairs {
-        for (x, y) in a.strategy.iter().zip(&b.strategy) {
-            worst = worst.max((x - y).abs());
+    // the root, and a node after a bet where some combos rarely get to
+    for (a, b) in full.nodes.iter().zip(&half.nodes) {
+        let mut worst = 0.0f32;
+        for (x, y) in a.combos.iter().zip(&b.combos) {
+            for (p, q) in x.strategy.iter().zip(&y.strategy) {
+                worst = worst.max((p - q).abs());
+            }
         }
+        assert!(worst < 0.05, "{:?}: strategies differ by {worst}", a.line);
     }
-    assert!(worst < 0.05, "strategies differ by {worst}");
 }
 
 /// A tree too big for 32-bit storage fits in 16-bit.

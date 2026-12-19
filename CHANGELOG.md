@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.2.0)
+## 0.2.0 (2026-12-18)
 
 - About 2.7x faster on deep-stacked turn spots.
 - River cards that differ only by a suit swap the board and both ranges

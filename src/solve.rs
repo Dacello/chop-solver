@@ -1090,6 +1090,9 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     if board.len() == 4 && spot.turn.is_none() {
         return Err("a turn spot needs a turn menu".into());
     }
+    if board.len() == 5 && spot.river.donk.is_some() {
+        return Err("donk sizes need a turn spot: on a river spot, use the river bet sizes".into());
+    }
     let game = Game::new(spot, &board)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
     let mut builder = Builder::new(spot, board.len() == 5, sizes, game.river.clone());

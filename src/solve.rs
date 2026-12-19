@@ -9,7 +9,7 @@ use crate::cells::Cells;
 use crate::eval::evaluate;
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
-use crate::tree::{Action, Builder, Deal, Kind, Node, NO_CARD};
+use crate::tree::{river_slot, Action, Builder, Deal, Kind, Node, Street, NO_CARD, SLOTS};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
@@ -115,6 +115,18 @@ struct Table {
     blocked: [Vec<bool>; 2],
 }
 
+impl Table {
+    fn bytes(&self) -> usize {
+        let per_player = |p: usize| {
+            self.hands[p].len() * size_of::<Hand>()
+                + self.sweep[p].steps.len() * size_of::<Step>()
+                + size_of::<Sweep>()
+                + self.blocked[p].len()
+        };
+        size_of::<Table>() + per_player(0) + per_player(1)
+    }
+}
+
 pub struct Game {
     pot: f32,
     combos: [Vec<Combo>; 2],
@@ -127,10 +139,8 @@ pub struct Game {
     /// Suit swaps that leave the board and both ranges as they are: for each
     /// player's combo, the combo it becomes.
     swaps: Vec<[Vec<u16>; 2]>,
-    /// River cards a turn spot deals.
-    river: Vec<Deal>,
-    /// Cards a chance node can deal to one pair of hands.
-    deals: f32,
+    /// For each board slot, the cards dealt next.
+    next: Vec<Vec<Deal>>,
 }
 
 /// `card` with suits `x` and `y` swapped.
@@ -178,38 +188,59 @@ fn interleave(combos: &[Combo]) -> Vec<[Held; 2]> {
     out.as_chunks::<2>().0.to_vec()
 }
 
-/// The suit swaps that leave the board and both ranges as they are.
+/// The suit swaps that leave the spot's board and both ranges as they are.
 struct SuitSwaps {
+    /// Each swap's two suits, lower first.
+    pairs: Vec<(u8, u8)>,
     /// For each swap and player, the combo each of its combos becomes.
     swaps: Vec<[Vec<u16>; 2]>,
-    /// For each suit, the lowest suit it can swap with and that swap's index.
-    plays_as: [(u8, usize); 4],
+}
+
+fn keeps_board(board: &[Card], x: u8, y: u8) -> bool {
+    board.iter().all(|&b| board.contains(&swap_suits(b, x, y)))
 }
 
 fn suit_swaps(board: &[Card], combos: &[Vec<Combo>; 2], enabled: bool) -> SuitSwaps {
-    let mut swaps = Vec::new();
-    let mut plays_as = [(0, 0), (1, 0), (2, 0), (3, 0)];
+    let mut out = SuitSwaps {
+        pairs: Vec::new(),
+        swaps: Vec::new(),
+    };
     if !enabled {
-        return SuitSwaps { swaps, plays_as };
+        return out;
     }
     for y in 1..4u8 {
         for x in 0..y {
-            if !board.iter().all(|&b| board.contains(&swap_suits(b, x, y))) {
+            if !keeps_board(board, x, y) {
                 continue;
             }
             if let (Some(oop), Some(ip)) = (swapped(&combos[0], x, y), swapped(&combos[1], x, y)) {
-                plays_as[y as usize] = (x, swaps.len());
-                swaps.push([oop, ip]);
+                out.pairs.push((x, y));
+                out.swaps.push([oop, ip]);
+            }
+        }
+    }
+    out
+}
+
+/// For each suit, the lowest suit it can swap with on `board` and that
+/// swap's index.
+fn plays_as(board: &[Card], swaps: &SuitSwaps) -> [(u8, usize); 4] {
+    let mut out = [(0, 0), (1, 0), (2, 0), (3, 0)];
+    for y in 1..4u8 {
+        for x in 0..y {
+            let found = swaps.pairs.iter().position(|&p| p == (x, y));
+            if let Some(i) = found.filter(|_| keeps_board(board, x, y)) {
+                out[y as usize] = (x, i);
                 break;
             }
         }
     }
-    SuitSwaps { swaps, plays_as }
+    out
 }
 
-/// The river cards a turn board deals: one per card that plays alike under
-/// the suit swaps, carrying the cards it stands for.
-fn river_deals(board: &[Card], plays_as: &[(u8, usize); 4]) -> Vec<Deal> {
+/// The cards dealt to `board`: one per card that plays alike under the
+/// suit swaps, carrying the cards it stands for.
+fn deals(board: &[Card], plays_as: &[(u8, usize); 4]) -> Vec<Deal> {
     let mut deals: Vec<Deal> = Vec::new();
     for card in (0..52).filter(|c| !board.contains(c)) {
         let (suit, swap) = plays_as[card as usize & 3];
@@ -223,6 +254,12 @@ fn river_deals(board: &[Card], plays_as: &[(u8, usize); 4]) -> Vec<Deal> {
         }
     }
     deals
+}
+
+fn with(board: &[Card], card: Card) -> Vec<Card> {
+    let mut out = board.to_vec();
+    out.push(card);
+    out
 }
 
 impl Game {
@@ -248,32 +285,58 @@ impl Game {
                 .collect()
         });
         let held = [interleave(&combos[0]), interleave(&combos[1])];
-        let SuitSwaps { swaps, plays_as } = suit_swaps(board, &combos, spot.isomorphism);
-        let river = if board.len() == 4 {
-            river_deals(board, &plays_as)
-        } else {
-            Vec::new()
-        };
+        let suits = suit_swaps(board, &combos, spot.isomorphism);
+        // each slot that needs a table, with its board
+        let mut boards: Vec<(usize, Vec<Card>)> = vec![(NO_CARD, board.to_vec())];
+        let mut next = vec![Vec::new(); NO_CARD + 1];
+        match board.len() {
+            4 => {
+                next[NO_CARD] = deals(board, &plays_as(board, &suits));
+                for c in (0..52).filter(|c| !board.contains(c)) {
+                    boards.push((c as usize, with(board, c)));
+                }
+            }
+            3 => {
+                let turns = deals(board, &plays_as(board, &suits));
+                let mut seen = vec![false; SLOTS];
+                for turn in &turns {
+                    let four = with(board, turn.card);
+                    let rivers = deals(&four, &plays_as(&four, &suits));
+                    for river in &rivers {
+                        let slot = river_slot(turn.card as usize, river.card);
+                        if !std::mem::replace(&mut seen[slot], true) {
+                            boards.push((slot, with(&four, river.card)));
+                        }
+                    }
+                    boards.push((turn.card as usize, four));
+                    next[turn.card as usize] = rivers;
+                }
+                next[NO_CARD] = turns;
+            }
+            _ => {}
+        }
         let mut game = Game {
             pot: spot.pot,
             combos,
             twin,
             held,
-            swaps,
-            river,
-            tables: (0..53).map(|_| None).collect(),
-            deals: 0.0,
+            swaps: suits.swaps,
+            next,
+            tables: (0..SLOTS).map(|_| None).collect(),
         };
-        game.tables[NO_CARD] = Some(game.table(board));
-        if board.len() == 4 {
-            for c in (0..52).filter(|c| !board.contains(c)) {
-                let mut five = board.to_vec();
-                five.push(c);
-                game.tables[c as usize] = Some(game.table(&five));
-            }
+        let built: Vec<(usize, Table)> = boards
+            .par_iter()
+            .map(|(slot, cards)| (*slot, game.table(cards)))
+            .collect();
+        for (slot, table) in built {
+            game.tables[slot] = Some(table);
         }
-        game.deals = (52 - board.len() - 4) as f32;
         Ok(game)
+    }
+
+    /// Bytes the showdown tables take.
+    fn table_bytes(&self) -> usize {
+        self.tables.iter().flatten().map(Table::bytes).sum()
     }
 
     fn table(&self, board: &[Card]) -> Table {
@@ -668,7 +731,11 @@ fn train(
     match node {
         Node::Fold { .. } | Node::Showdown { .. } if !live => out.fill(0.0),
         Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
-        Node::Chance { deals, children } => {
+        Node::Chance {
+            deals,
+            children,
+            cards,
+        } => {
             let subs: Vec<Buf> = children
                 .par_iter_mut()
                 .zip(deals.par_iter())
@@ -706,7 +773,7 @@ fn train(
                 }
             }
             for o in out.iter_mut() {
-                *o /= g.deals;
+                *o /= *cards;
             }
         }
         Node::Decision {
@@ -803,7 +870,11 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
     }
     match node {
         Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
-        Node::Chance { deals, children } => {
+        Node::Chance {
+            deals,
+            children,
+            cards,
+        } => {
             // a mirror runs the dealt card's subtree with the suits swapped
             // going in and coming out
             let runs: Vec<(usize, Card, Option<usize>)> = deals
@@ -852,7 +923,7 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                 }
             }
             for o in out.iter_mut() {
-                *o /= g.deals;
+                *o /= *cards;
             }
         }
         Node::Decision {
@@ -1078,24 +1149,84 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
     })
 }
 
+/// Checks the spot and sets up its game.
+fn prepare(spot: &Spot) -> Result<(Game, Street), String> {
+    spot.validate()?;
+    let board = crate::cards::parse_board(&spot.board)?;
+    let street =
+        Street::of(board.len()).ok_or("the board must have 3 (flop), 4 (turn) or 5 (river) cards")?;
+    if street == Street::Flop && spot.flop.is_none() {
+        return Err("a flop spot needs a flop menu".into());
+    }
+    if street != Street::River && spot.turn.is_none() {
+        return Err("a flop or turn spot needs a turn menu".into());
+    }
+    if street != Street::Flop && (spot.flop.is_some() || spot.flop_ip.is_some()) {
+        return Err("flop menus need a flop spot: give a three-card board".into());
+    }
+    if street == Street::River && spot.river.donk.is_some() {
+        return Err("donk sizes need a flop or turn spot: on a river spot, use the river bet sizes".into());
+    }
+    if street != Street::Flop && spot.turn.as_ref().is_some_and(|t| t.donk.is_some()) {
+        return Err("turn donk sizes need a flop spot: on a turn spot, use the turn bet sizes".into());
+    }
+    Ok((Game::new(spot, &board)?, street))
+}
+
+/// What a solve would need, worked out without building its tree.
+#[derive(Debug, Serialize)]
+pub struct Estimate {
+    pub tree_nodes: usize,
+    /// Megabytes of regrets and strategy sums.
+    pub cells_mb: f64,
+    /// Megabytes the solve holds, which `max_memory_mb` limits: the cells,
+    /// the nodes and the showdown tables.
+    pub total_mb: f64,
+    /// Whether the tree fits `max_memory_mb` and the node limit.
+    pub fits: bool,
+    /// Rough seconds per iteration on two threads.
+    pub seconds_per_iteration: f64,
+}
+
+/// Nanoseconds per cell and per terminal combo in an iteration on two
+/// threads, exploitability checks included, measured on the bench turn spots
+/// and on flops. A flop's checks cost more, because the best response
+/// plays out every card a suit swap stands for.
+const NANOS_PER_UNIT: f64 = 1.5;
+const FLOP_NANOS_PER_UNIT: f64 = 2.0;
+
+/// Sizes the spot's tree and memory without allocating it.
+pub fn estimate(spot: &Spot) -> Result<Estimate, String> {
+    let (game, street) = prepare(spot)?;
+    let sizes = [game.combos[0].len(), game.combos[1].len()];
+    let mut counter = Builder::counter(spot, street, sizes, &game.next);
+    counter.table_bytes = game.table_bytes();
+    counter.build();
+    let mb = |bytes: usize| bytes as f64 / (1 << 20) as f64;
+    let units = (counter.cells + counter.terminal_combos) as f64;
+    Ok(Estimate {
+        tree_nodes: counter.nodes,
+        cells_mb: mb(counter.bytes),
+        total_mb: mb(counter.bytes + counter.node_bytes + counter.table_bytes),
+        fits: !counter.over_budget,
+        seconds_per_iteration: units
+            * 1e-9
+            * if street == Street::Flop {
+                FLOP_NANOS_PER_UNIT
+            } else {
+                NANOS_PER_UNIT
+            },
+    })
+}
+
 /// Builds the tree, solves until the target or the iteration cap, and reports
 /// the requested lines.
 pub fn solve(spot: &Spot) -> Result<Solution, String> {
     let started = Instant::now();
-    spot.validate()?;
-    let board = crate::cards::parse_board(&spot.board)?;
-    if board.len() != 4 && board.len() != 5 {
-        return Err("the board must have 4 (turn) or 5 (river) cards".into());
-    }
-    if board.len() == 4 && spot.turn.is_none() {
-        return Err("a turn spot needs a turn menu".into());
-    }
-    if board.len() == 5 && spot.river.donk.is_some() {
-        return Err("donk sizes need a turn spot: on a river spot, use the river bet sizes".into());
-    }
-    let game = Game::new(spot, &board)?;
+    let (game, street) = prepare(spot)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
-    let mut builder = Builder::new(spot, board.len() == 5, sizes, game.river.clone());
+    let mut builder = Builder::new(spot, street, sizes, &game.next);
+    builder.table_bytes = game.table_bytes();
     let mut root = builder.build();
     if builder.over_budget {
         return Err(format!(

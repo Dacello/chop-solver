@@ -1,4 +1,7 @@
-use chop_solver::solve::solve;
+use chop_solver::cards::{parse_board, Card};
+use chop_solver::eval::evaluate;
+use chop_solver::range::parse_range;
+use chop_solver::solve::{estimate, solve};
 use chop_solver::spot::Spot;
 
 fn spot(json: &str) -> Spot {
@@ -145,7 +148,7 @@ fn sixteen_bit_storage_fits_twice_the_tree() {
             r#"{{"board": "Kc Td 7h 4s", "oop_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ,KQ",
                 "ip_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ,KQ", "pot": 10, "stack": 100,
                 "turn": {{"bet": [33, 66]}}, "river": {{"bet": [33, 66]}},
-                "target_exploitability": 100, "max_iterations": 1, "max_memory_mb": 4, "storage": "{storage}"}}"#
+                "target_exploitability": 100, "max_iterations": 1, "max_memory_mb": 5, "storage": "{storage}"}}"#
         ))
     };
     assert!(solve(&s("f32")).is_err());
@@ -181,6 +184,186 @@ fn uneven_ranges_share_nothing() {
     assert!(nodes("AQ,99") < nodes("AQ,99,AhKh:0.5,AdKd:0.4,AcKc:0.3"));
 }
 
+/// A combo's share of the pot against another over every turn and river,
+/// ties counting half.
+fn equity(flop: &[Card], ours: [Card; 2], theirs: [Card; 2]) -> f64 {
+    let dead = |c: Card| flop.contains(&c) || ours.contains(&c) || theirs.contains(&c);
+    let live: Vec<Card> = (0..52).filter(|&c| !dead(c)).collect();
+    let (mut won, mut runouts) = (0.0, 0.0);
+    for (i, &turn) in live.iter().enumerate() {
+        for &river in &live[i + 1..] {
+            let mut board = flop.to_vec();
+            board.extend([turn, river]);
+            let (mut a, mut b) = (board.clone(), board);
+            a.extend(ours);
+            b.extend(theirs);
+            won += match evaluate(&a).cmp(&evaluate(&b)) {
+                std::cmp::Ordering::Greater => 1.0,
+                std::cmp::Ordering::Equal => 0.5,
+                std::cmp::Ordering::Less => 0.0,
+            };
+            runouts += 1.0;
+        }
+    }
+    won / runouts
+}
+
+/// The polarized game played on the flop with a pot-sized all-in. OOP holds
+/// a set or a draw in equal amounts, IP top pair, and only OOP can bet. With
+/// pot P, bet B and IP's equity `n` against the set and `a` against the
+/// draw, OOP bets the set every time and the draw at x = (B - n(P + 2B)) /
+/// (a(P + 2B) - B), which leaves IP indifferent to calling. IP calls at
+/// y = aP / (P + B - (1 - a)(P + 2B)), which leaves the draw indifferent to
+/// betting and checking down.
+#[test]
+fn solves_the_polarized_flop_game() {
+    let (board, set, draw, top) = ("Ks 7d 2c", "7s7h", "6h5h", "AhKh");
+    let s = spot(&format!(
+        r#"{{"board": "{board}", "oop_range": "{set},{draw}", "ip_range": "{top}",
+            "pot": 10, "stack": 10,
+            "flop": {{"bet": [100]}}, "flop_ip": {{"bet": [], "allin": false}},
+            "turn": {{"bet": [], "allin": false}}, "river": {{"bet": [], "allin": false}},
+            "target_exploitability": 0.01, "max_iterations": 100000, "threads": 2,
+            "lines": [[], ["allin"]]}}"#
+    ));
+    let out = solve(&s).unwrap();
+    assert!(out.exploitability_pct <= 0.01, "{}", out.exploitability_pct);
+    let flop = parse_board(board).unwrap();
+    let cards = |h: &str| parse_board(&format!("{} {}", &h[..2], &h[2..])).unwrap();
+    let combo = |h: &str| [cards(h)[0], cards(h)[1]];
+    let n = equity(&flop, combo(top), combo(set));
+    let a = equity(&flop, combo(top), combo(draw));
+    let (p, b) = (10.0, 10.0);
+    let x = (b - n * (p + 2.0 * b)) / (a * (p + 2.0 * b) - b);
+    let y = a * p / (p + b - (1.0 - a) * (p + 2.0 * b));
+    assert!(0.1 < x && x < 0.9 && 0.1 < y && y < 0.9, "{x} {y}");
+    let (root, facing) = (&out.nodes[0], &out.nodes[1]);
+    assert!((freq(root, "7s7h", 1) - 1.0).abs() < 0.01);
+    assert!(
+        (freq(root, "6h5h", 1) as f64 - x).abs() < 0.01,
+        "{} vs {x}",
+        freq(root, "6h5h", 1)
+    );
+    assert!(
+        (freq(facing, "AhKh", 1) as f64 - y).abs() < 0.01,
+        "{} vs {y}",
+        freq(facing, "AhKh", 1)
+    );
+}
+
+/// With no chips behind, a flop spot checks down, and each combo's EV is its
+/// equity over every turn and river, net of card removal.
+#[test]
+fn a_flop_with_nothing_behind_pays_its_equity() {
+    let (board, oop, ip, pot) = ("Ks 7s 2s", "AA,QQ,As5s", "KQ,JJ,65s", 10.0);
+    let s = spot(&format!(
+        r#"{{"board": "{board}", "oop_range": "{oop}", "ip_range": "{ip}", "pot": {pot}, "stack": 0,
+            "flop": {{"bet": [50]}}, "turn": {{"bet": [50]}}, "river": {{"bet": [50]}},
+            "target_exploitability": 0.01, "max_iterations": 10, "lines": [[]]}}"#
+    ));
+    let out = solve(&s).unwrap();
+    assert_eq!(estimate(&s).unwrap().tree_nodes, out.tree_nodes);
+    let flop = parse_board(board).unwrap();
+    let theirs = parse_range(ip, &flop).unwrap();
+    for (combo, report) in parse_range(oop, &flop).unwrap().iter().zip(&out.nodes[0].combos) {
+        let (mut won, mut weight) = (0.0f64, 0.0f64);
+        for o in theirs.iter().filter(|o| !combo.overlaps(o)) {
+            let dead = |c: Card| flop.contains(&c) || combo.holds(c) || o.holds(c);
+            let live: Vec<Card> = (0..52).filter(|&c| !dead(c)).collect();
+            for (i, &turn) in live.iter().enumerate() {
+                for &river in &live[i + 1..] {
+                    let mut seven = flop.clone();
+                    seven.extend([turn, river]);
+                    let mut ours = seven.clone();
+                    ours.extend(combo.cards);
+                    seven.extend(o.cards);
+                    let (a, b) = (evaluate(&ours), evaluate(&seven));
+                    let share = if a > b {
+                        1.0
+                    } else if a == b {
+                        0.5
+                    } else {
+                        0.0
+                    };
+                    won += o.weight as f64 * share;
+                    weight += o.weight as f64;
+                }
+            }
+        }
+        let ev = report.ev[0].unwrap() as f64;
+        let equity = pot * won / weight;
+        assert!((ev - equity).abs() < 1e-3, "{}: {ev} vs {equity}", report.cards);
+    }
+}
+
+/// Turn and river cards that differ by a swap of suits share a subtree on a
+/// flop, and the solution is the unreduced one.
+#[test]
+fn a_flop_spot_converges_with_shared_subtrees() {
+    let solved = |isomorphism: bool| {
+        let s = spot(&format!(
+            r#"{{"board": "Ks 7s 2s", "oop_range": "AA,77,KQs,As5s", "ip_range": "QQ,KJs,65s",
+                "pot": 10, "stack": 40,
+                "flop": {{"bet": [50]}}, "turn": {{"bet": [66]}}, "river": {{"bet": [66]}},
+                "target_exploitability": 0.3, "max_iterations": 2000, "threads": 2,
+                "isomorphism": {isomorphism}, "lines": [[], ["check"]]}}"#
+        ));
+        solve(&s).unwrap()
+    };
+    let (whole, shared) = (solved(false), solved(true));
+    assert!(shared.tree_nodes < whole.tree_nodes);
+    for out in [&whole, &shared] {
+        assert!(out.exploitability_pct <= 0.3, "{}", out.exploitability_pct);
+    }
+    for (a, b) in whole.nodes.iter().zip(&shared.nodes) {
+        let mut worst = 0.0f32;
+        for (x, y) in a.combos.iter().zip(&b.combos) {
+            assert_eq!(x.cards, y.cards);
+            for (p, q) in x.strategy.iter().zip(&y.strategy) {
+                worst = worst.max((p - q).abs());
+            }
+        }
+        assert!(worst < 0.05, "{:?}: strategies differ by {worst}", a.line);
+    }
+}
+
+/// An estimate counts the tree a solve builds and says when it won't fit.
+#[test]
+fn estimates_the_tree_without_building_it() {
+    let s = |memory: usize| {
+        spot(&format!(
+            r#"{{"board": "Qs 9h 4d 2c", "oop_range": "AQ,KQs,99,44", "ip_range": "QJs,TT,88",
+                "pot": 10, "stack": 30, "turn": {{"bet": [33, 66]}}, "river": {{"bet": [66]}},
+                "target_exploitability": 100, "max_iterations": 1, "max_memory_mb": {memory}}}"#
+        ))
+    };
+    let small = estimate(&s(1024)).unwrap();
+    assert!(small.fits);
+    assert_eq!(small.tree_nodes, solve(&s(1024)).unwrap().tree_nodes);
+    assert!(small.total_mb > small.cells_mb && small.seconds_per_iteration > 0.0);
+    assert!(!estimate(&s(0)).unwrap().fits);
+}
+
+/// The tree's nodes count toward the budget, so a flop with many sizes and
+/// narrow ranges is refused although its regrets and sums are small.
+#[test]
+fn counts_nodes_toward_the_budget() {
+    let s = |memory: f64| {
+        spot(&format!(
+            r#"{{"board": "Ks 7d 2c", "oop_range": "AhAd", "ip_range": "QhQd", "pot": 10, "stack": 100,
+                "flop": {{"bet": [33, 66], "raise": [300]}}, "turn": {{"bet": [33, 66], "raise": [300]}},
+                "river": {{"bet": [33, 66], "raise": [300]}},
+                "target_exploitability": 100, "max_iterations": 1, "max_memory_mb": {memory}}}"#
+        ))
+    };
+    let sized = estimate(&s(1024.0)).unwrap();
+    assert!(sized.total_mb > 2.0 * sized.cells_mb + 1.0, "{sized:?}");
+    let between = (sized.cells_mb + 1.0).ceil();
+    assert!(between < sized.total_mb);
+    assert!(!estimate(&s(between)).unwrap().fits);
+    assert!(solve(&s(between)).unwrap_err().contains("MB"));
+}
+
 #[test]
 fn rejects_bad_spots() {
     let base = r#""oop_range": "AA", "ip_range": "KK", "pot": 10, "stack": 50,
@@ -188,6 +371,15 @@ fn rejects_bad_spots() {
     assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c", {base}}}"#))).is_err());
     assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c 3s", {base}}}"#))).is_err());
     assert!(solve(&spot(&format!(r#"{{"board": "Ah Ad Kc Kd Ks", {base}}}"#))).is_err());
+    let turn = r#""turn": {"bet": [50]}"#;
+    assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c", {turn}, {base}}}"#))).is_err());
+    assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd", {turn}, {base}}}"#))).is_err());
+    let flop = r#""flop": {"bet": [50]}"#;
+    let err = solve(&spot(&format!(
+        r#"{{"board": "Ah Kd 2c 3s", {flop}, {turn}, {base}}}"#
+    )))
+    .unwrap_err();
+    assert!(err.contains("flop spot"), "{err}");
 }
 
 #[test]

@@ -16,9 +16,9 @@ pub struct Menu {
     /// Raises as a percent of the pot after calling.
     #[serde(default)]
     pub raise: Vec<f32>,
-    /// On the river of a turn spot, bets as a percent of the pot for the
-    /// out-of-position player leading into the turn's last aggressor, in
-    /// place of `bet`.
+    /// On the turn of a flop spot or the river of a flop or turn spot, bets
+    /// as a percent of the pot for the out-of-position player leading into
+    /// the last street's last aggressor, in place of `bet`.
     #[serde(default)]
     pub donk: Option<Vec<f32>>,
     /// Extra raises in chips, each the amount raised to on this street, like
@@ -115,10 +115,19 @@ impl Spot {
         if !(self.stack.is_finite() && self.stack >= 0.0 && self.stack <= MAX_CHIPS) {
             return Err(format!("stack must be between 0 and {MAX_CHIPS}"));
         }
+        if let Some(flop) = &self.flop {
+            flop.validate("flop")?;
+        }
         if let Some(turn) = &self.turn {
             turn.validate("turn")?;
         }
         self.river.validate("river")?;
+        if let Some(menu) = &self.flop_ip {
+            if self.flop.is_none() {
+                return Err("flop_ip needs a flop menu".into());
+            }
+            menu.validate("flop_ip")?;
+        }
         if let Some(menu) = &self.turn_ip {
             if self.turn.is_none() {
                 return Err("turn_ip needs a turn menu".into());
@@ -129,12 +138,13 @@ impl Spot {
             menu.validate("river_ip")?;
         }
         let donks = [
-            ("turn", self.turn.as_ref()),
+            ("flop", self.flop.as_ref()),
+            ("flop_ip", self.flop_ip.as_ref()),
             ("turn_ip", self.turn_ip.as_ref()),
             ("river_ip", self.river_ip.as_ref()),
         ];
         if let Some((street, _)) = donks.iter().find(|(_, m)| m.is_some_and(|m| m.donk.is_some())) {
-            return Err(format!("donk sizes go in the river menu, not {street}"));
+            return Err(format!("donk sizes go in the turn or river menu, not {street}"));
         }
         if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
             return Err("allin_threshold must be in (0, 1]".into());
@@ -158,11 +168,12 @@ impl Spot {
     }
 }
 
-/// A heads-up spot at the start of the turn or the river. The out-of-position
+/// A heads-up spot at the start of the flop, the turn or the river. The out-of-position
 /// player acts first. Amounts are in chips (any unit, usually big blinds).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Spot {
-    /// Four cards for a turn spot, five for a river spot.
+    /// Three cards for a flop spot, four for a turn spot, five for a river
+    /// spot.
     pub board: String,
     pub oop_range: String,
     pub ip_range: String,
@@ -170,9 +181,14 @@ pub struct Spot {
     pub pot: f32,
     /// Chips each player has behind at the start of the street.
     pub stack: f32,
-    /// Sizes on the turn. Required for a turn spot.
+    /// Sizes on the flop. Required for a flop spot.
+    pub flop: Option<Menu>,
+    /// Sizes on the turn. Required for a flop or turn spot.
     pub turn: Option<Menu>,
     pub river: Menu,
+    /// The in-position player's flop sizes, when they differ from `flop`.
+    #[serde(default)]
+    pub flop_ip: Option<Menu>,
     /// The in-position player's turn sizes, when they differ from `turn`.
     #[serde(default)]
     pub turn_ip: Option<Menu>,
@@ -194,7 +210,8 @@ pub struct Spot {
     /// Stop after this many seconds even if the target isn't reached.
     #[serde(default)]
     pub max_seconds: Option<f64>,
-    /// Refuse a tree whose regrets and strategy sums would need more memory.
+    /// Refuse a spot whose tree, regrets, strategy sums and showdown tables
+    /// would need more memory.
     #[serde(default = "default_memory")]
     pub max_memory_mb: usize,
     /// Whether river cards that differ only by a swap of two suits, which

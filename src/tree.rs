@@ -25,9 +25,39 @@ pub struct Action {
     pub amount: f32,
 }
 
-/// Board slot of a terminal: `NO_CARD` for the spot's own board, otherwise
-/// the river card dealt in the tree.
+/// Board slot of the spot's own board. A card's own slot is the board with
+/// that card dealt, and `river_slot` gives the board with a turn and a river
+/// dealt on a flop.
 pub const NO_CARD: usize = 52;
+
+/// Number of board slots.
+pub const SLOTS: usize = 53 + 52 * 52;
+
+/// The slot of a flop with `turn` and `river` dealt, the same either way round.
+pub fn river_slot(turn: usize, river: Card) -> usize {
+    let (lo, hi) = (turn.min(river as usize), turn.max(river as usize));
+    53 + lo * 52 + hi
+}
+
+/// The street a decision is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Street {
+    Flop,
+    Turn,
+    River,
+}
+
+impl Street {
+    /// The street a board of `cards` cards starts on.
+    pub fn of(cards: usize) -> Option<Street> {
+        match cards {
+            3 => Some(Street::Flop),
+            4 => Some(Street::Turn),
+            5 => Some(Street::River),
+            _ => None,
+        }
+    }
+}
 
 /// A river card dealt in the tree, standing for itself and for every card
 /// that plays the same once two suits are swapped.
@@ -49,6 +79,8 @@ pub enum Node {
     Chance {
         deals: Vec<Deal>,
         children: Vec<Node>,
+        /// Cards it can deal to one pair of hands.
+        cards: f32,
     },
     Fold {
         folder: usize,
@@ -70,7 +102,7 @@ impl Node {
 
 #[derive(Clone)]
 struct State {
-    river: bool,
+    on: Street,
     board: usize,
     street: [f32; 2],
     total: [f32; 2],
@@ -78,66 +110,105 @@ struct State {
     raises: u32,
     /// Who last bet or raised on this street.
     aggressor: Option<usize>,
-    /// Who last bet or raised on the turn, once on the river of a turn spot.
-    turn_aggressor: Option<usize>,
+    /// Who last bet or raised on the street before.
+    last_aggressor: Option<usize>,
 }
 
 pub struct Builder<'a> {
     spot: &'a Spot,
-    river: bool,
+    street: Street,
     combos: [usize; 2],
-    /// River cards a turn spot deals.
-    deals: Vec<Deal>,
+    /// For each board slot, the cards dealt next.
+    deals: &'a [Vec<Deal>],
     pub nodes: usize,
-    /// Regret and strategy-sum entries allocated so far.
-    bytes: usize,
+    /// Bytes of regrets and strategy sums so far.
+    pub bytes: usize,
+    /// Bytes of the nodes themselves so far.
+    pub node_bytes: usize,
+    /// Regret and strategy-sum cells, one per action and combo.
+    pub cells: usize,
+    /// Fold and showdown evaluations per pass, in combos.
+    pub terminal_combos: usize,
+    /// Bytes the solve holds besides the tree, which count toward the budget.
+    pub table_bytes: usize,
     max_bytes: usize,
-    /// Set once the tree outgrows its node or memory budget; building then
-    /// stops adding decisions.
+    max_nodes: usize,
+    /// Whether to allocate the tree. Without it the builder only counts.
+    allocate: bool,
+    /// Set once the tree outgrows its node or memory budget; an allocating
+    /// builder then stops adding decisions.
     pub over_budget: bool,
 }
 
-/// Nodes a tree may have, whatever its memory.
+/// Nodes a turn or river tree may have, whatever its memory.
 const MAX_NODES: usize = 500_000;
+
+/// Nodes a flop tree may have, whatever its memory.
+const MAX_FLOP_NODES: usize = 50_000_000;
 
 const SAME: f32 = 1e-3;
 
 impl<'a> Builder<'a> {
-    /// `river` says whether the spot starts on the river; `deals` are the
-    /// river cards a turn spot deals.
-    pub fn new(spot: &'a Spot, river: bool, combos: [usize; 2], deals: Vec<Deal>) -> Self {
+    /// `street` is the street the spot starts on; `deals` gives, for each
+    /// board slot, the cards dealt next.
+    pub fn new(spot: &'a Spot, street: Street, combos: [usize; 2], deals: &'a [Vec<Deal>]) -> Self {
         Builder {
             spot,
-            river,
+            street,
             combos,
             deals,
             nodes: 0,
             bytes: 0,
+            node_bytes: 0,
+            cells: 0,
+            terminal_combos: 0,
+            table_bytes: 0,
             max_bytes: spot.max_memory_mb.saturating_mul(1 << 20),
+            max_nodes: if street == Street::Flop {
+                MAX_FLOP_NODES
+            } else {
+                MAX_NODES
+            },
+            allocate: true,
             over_budget: false,
+        }
+    }
+
+    /// A builder that counts the whole tree without allocating it, and sets
+    /// `over_budget` if the tree wouldn't fit.
+    pub fn counter(spot: &'a Spot, street: Street, combos: [usize; 2], deals: &'a [Vec<Deal>]) -> Self {
+        Builder {
+            allocate: false,
+            ..Builder::new(spot, street, combos, deals)
         }
     }
 
     pub fn build(&mut self) -> Node {
         self.decision(State {
-            river: self.river,
+            on: self.street,
             board: NO_CARD,
             street: [0.0; 2],
             total: [0.0; 2],
             player: 0,
             raises: 0,
             aggressor: None,
-            turn_aggressor: None,
+            last_aggressor: None,
         })
     }
 
-    fn menu(&self, river: bool, player: usize) -> &Menu {
-        let (oop, ip) = if river {
-            (Some(&self.spot.river), self.spot.river_ip.as_ref())
-        } else {
-            (self.spot.turn.as_ref(), self.spot.turn_ip.as_ref())
+    fn menu(&self, street: Street, player: usize) -> &Menu {
+        let spot = self.spot;
+        let (oop, ip) = match street {
+            Street::Flop => (
+                spot.flop.as_ref().expect("a flop spot needs a flop menu"),
+                spot.flop_ip.as_ref(),
+            ),
+            Street::Turn => (
+                spot.turn.as_ref().expect("a turn spot needs a turn menu"),
+                spot.turn_ip.as_ref(),
+            ),
+            Street::River => (&spot.river, spot.river_ip.as_ref()),
         };
-        let oop = oop.expect("a turn spot needs a turn menu");
         if player == 1 {
             ip.unwrap_or(oop)
         } else {
@@ -156,7 +227,7 @@ impl<'a> Builder<'a> {
     fn actions(&self, s: &State) -> Vec<Action> {
         let p = s.player;
         let o = 1 - p;
-        let menu = self.menu(s.river, p);
+        let menu = self.menu(s.on, p);
         let behind = self.behind(s, p);
         let facing = s.street[o] - s.street[p];
         let mut out: Vec<Action> = Vec::new();
@@ -185,7 +256,7 @@ impl<'a> Builder<'a> {
             if behind > SAME {
                 let pot = self.pot(s);
                 let bets = match &menu.donk {
-                    Some(donk) if p == 0 && s.turn_aggressor == Some(1) => donk,
+                    Some(donk) if p == 0 && s.last_aggressor == Some(1) => donk,
                     _ => &menu.bet,
                 };
                 for pct in bets {
@@ -195,7 +266,11 @@ impl<'a> Builder<'a> {
                     push(&mut out, Kind::Bet, *chips);
                 }
                 if menu.bet_geometric {
-                    let streets = if s.river { 1.0 } else { 2.0 };
+                    let streets = match s.on {
+                        Street::Flop => 3.0,
+                        Street::Turn => 2.0,
+                        Street::River => 1.0,
+                    };
                     let stack = behind.min(self.behind(s, o));
                     let share = ((1.0 + 2.0 * stack / pot).powf(1.0 / streets) - 1.0) / 2.0;
                     push(&mut out, Kind::Bet, share * pot);
@@ -240,20 +315,42 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// What a counting builder leaves in place of a subtree it has counted.
+    fn placeholder() -> Node {
+        Node::Showdown {
+            total: [0.0; 2],
+            board: NO_CARD,
+        }
+    }
+
+    /// Counts a fold or showdown.
+    fn terminal(&mut self, node: Node) -> Node {
+        self.nodes += 1;
+        self.node_bytes += size_of::<Node>();
+        self.terminal_combos += self.combos[0] + self.combos[1];
+        node
+    }
+
     fn decision(&mut self, s: State) -> Node {
         self.nodes += 1;
         let actions = self.actions(&s);
         let m = self.combos[s.player];
         self.bytes += self.spot.storage.bytes(actions.len() * m, m);
-        if self.over_budget || self.nodes > MAX_NODES || self.bytes > self.max_bytes {
-            self.over_budget = true;
+        self.cells += actions.len() * m;
+        self.node_bytes += size_of::<Node>() + actions.len() * size_of::<Action>();
+        let held = self.bytes + self.node_bytes + self.table_bytes;
+        self.over_budget |= self.nodes > self.max_nodes || held > self.max_bytes;
+        if self.over_budget && self.allocate {
             return Node::Showdown {
                 total: s.total,
                 board: s.board,
             };
         }
         let children = actions.iter().map(|a| self.child(&s, a)).collect();
-        let size = actions.len() * self.combos[s.player];
+        if !self.allocate {
+            return Self::placeholder();
+        }
+        let size = actions.len() * m;
         Node::Decision {
             player: s.player,
             actions,
@@ -271,14 +368,11 @@ impl<'a> Builder<'a> {
         next.street[p] = a.amount;
         next.total[p] += added;
         match a.kind {
-            Kind::Fold => {
-                self.nodes += 1;
-                Node::Fold {
-                    folder: p,
-                    total: s.total,
-                    board: s.board,
-                }
-            }
+            Kind::Fold => self.terminal(Node::Fold {
+                folder: p,
+                total: s.total,
+                board: s.board,
+            }),
             Kind::Check if p == 1 => self.end_street(next),
             Kind::Check => {
                 next.player = o;
@@ -297,40 +391,58 @@ impl<'a> Builder<'a> {
     }
 
     fn end_street(&mut self, s: State) -> Node {
+        let (next, slot): (Street, fn(usize, Card) -> usize) = match s.on {
+            Street::River => {
+                return self.terminal(Node::Showdown {
+                    total: s.total,
+                    board: s.board,
+                })
+            }
+            Street::Flop => (Street::Turn, |_, card| card as usize),
+            // a turn spot's own board is its slot, so the river card's slot
+            // is the card's
+            Street::Turn if s.board == NO_CARD => (Street::River, |_, card| card as usize),
+            Street::Turn => (Street::River, river_slot),
+        };
         self.nodes += 1;
-        if s.river {
-            return Node::Showdown {
-                total: s.total,
-                board: s.board,
-            };
-        }
-        let deals = self.deals.clone();
+        let all: &'a [Vec<Deal>] = self.deals;
+        let deals = &all[s.board];
+        let cards = (52 - 4 - if next == Street::Turn { 3 } else { 4 }) as f32;
         let all_in = self.behind(&s, 0) <= SAME || self.behind(&s, 1) <= SAME;
         let children = deals
             .iter()
             .map(|deal| {
-                let c = deal.card;
-                if all_in {
-                    self.nodes += 1;
-                    Node::Showdown {
+                let state = State {
+                    on: next,
+                    board: slot(s.board, deal.card),
+                    street: [0.0; 2],
+                    total: s.total,
+                    player: 0,
+                    raises: 0,
+                    aggressor: None,
+                    last_aggressor: s.aggressor,
+                };
+                match (all_in, next) {
+                    (true, Street::River) => self.terminal(Node::Showdown {
                         total: s.total,
-                        board: c as usize,
-                    }
-                } else {
-                    self.decision(State {
-                        river: true,
-                        board: c as usize,
-                        street: [0.0; 2],
-                        total: s.total,
-                        player: 0,
-                        raises: 0,
-                        aggressor: None,
-                        turn_aggressor: s.aggressor,
-                    })
+                        board: state.board,
+                    }),
+                    (true, _) => self.end_street(state),
+                    (false, _) => self.decision(state),
                 }
             })
             .collect();
-        Node::Chance { deals, children }
+        let mirrors: usize = deals.iter().map(|d| d.mirrors.len()).sum();
+        self.node_bytes +=
+            size_of::<Node>() + deals.len() * size_of::<Deal>() + mirrors * size_of::<(Card, usize)>();
+        if !self.allocate {
+            return Self::placeholder();
+        }
+        Node::Chance {
+            deals: deals.clone(),
+            children,
+            cards,
+        }
     }
 }
 
@@ -348,7 +460,7 @@ mod tests {
     }
 
     fn root_actions(s: &Spot) -> Vec<Action> {
-        match Builder::new(s, true, [1, 1], Vec::new()).build() {
+        match Builder::new(s, Street::River, [1, 1], &[]).build() {
             Node::Decision { actions, .. } => actions,
             _ => unreachable!(),
         }
@@ -380,7 +492,7 @@ mod tests {
         s.raise_cap = 1;
         s.river.bet = vec![50.0];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         // check, bet 5, raise to 5 + 3 * 20 = 65, then only fold or call
         let Node::Decision { children, .. } = root else {
             unreachable!()
@@ -405,6 +517,11 @@ mod tests {
             actions.iter().map(|a| a.kind).collect::<Vec<_>>(),
             vec![Kind::Fold, Kind::Call]
         );
+    }
+
+    /// Deals for a turn spot that deals no river cards.
+    fn no_deals() -> Vec<Vec<Deal>> {
+        vec![Vec::new(); NO_CARD + 1]
     }
 
     fn amounts(node: &Node) -> Vec<f32> {
@@ -436,7 +553,9 @@ mod tests {
             card: crate::cards::parse_card("3h").unwrap(),
             mirrors: Vec::new(),
         };
-        let root = Builder::new(&s, false, [1, 1], vec![deal]).build();
+        let mut deals = vec![Vec::new(); NO_CARD + 1];
+        deals[NO_CARD] = vec![deal];
+        let root = Builder::new(&s, Street::Turn, [1, 1], &deals).build();
         assert_eq!(amounts(&root), vec![0.0, 5.0]);
         let ip = child(&root, 0);
         assert_eq!(amounts(ip), vec![0.0, 10.0]);
@@ -452,15 +571,21 @@ mod tests {
     }
 
     #[test]
-    fn donk_sizes_belong_on_the_river_menu_of_a_turn_spot() {
+    fn donk_sizes_belong_on_a_street_after_the_first() {
         let donk = |m: &mut Menu| m.donk = Some(vec![25.0]);
         let mut s = spot(100.0);
         s.board = "Ah Kd 7c 2s".into();
         s.turn = Some(s.river.clone());
         s.validate().unwrap();
+        // a turn spot can't tell who led the flop
         let mut t = s.clone();
         donk(t.turn.as_mut().unwrap());
-        assert!(t.validate().unwrap_err().contains("not turn"));
+        t.validate().unwrap();
+        assert!(crate::solve::solve(&t).unwrap_err().contains("flop spot"));
+        let mut t = s.clone();
+        t.flop = Some(s.river.clone());
+        donk(t.flop.as_mut().unwrap());
+        assert!(t.validate().unwrap_err().contains("not flop"));
         let mut t = s.clone();
         let mut ip = s.river.clone();
         donk(&mut ip);
@@ -492,7 +617,9 @@ mod tests {
             card: crate::cards::parse_card("3h").unwrap(),
             mirrors: Vec::new(),
         };
-        Builder::new(s, false, [1, 1], vec![deal]).build()
+        let mut deals = vec![Vec::new(); NO_CARD + 1];
+        deals[NO_CARD] = vec![deal];
+        Builder::new(s, Street::Turn, [1, 1], &deals).build()
     }
 
     #[test]
@@ -535,7 +662,7 @@ mod tests {
         s.river.raise = vec![300.0];
         s.river.raise_chips = vec![4.0, 15.0, 65.0];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = root else {
             unreachable!()
         };
@@ -557,7 +684,7 @@ mod tests {
         s.river.raise = Vec::new();
         s.river.raise_chips = vec![19.8, 30.0];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = &root else {
             unreachable!()
         };
@@ -571,7 +698,7 @@ mod tests {
         );
         // with 20 behind, 19.8 is an all-in and stays
         s.stack = 20.0;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = &root else {
             unreachable!()
         };
@@ -583,6 +710,61 @@ mod tests {
     }
 
     #[test]
+    fn a_river_slot_is_the_same_either_way_round() {
+        assert_eq!(river_slot(3, 9), river_slot(9, 3));
+        assert_ne!(river_slot(3, 9), river_slot(3, 10));
+        assert!(river_slot(0, 1) > NO_CARD && river_slot(50, 51) < SLOTS);
+    }
+
+    #[test]
+    fn a_flop_spot_deals_a_turn_then_a_river_with_its_own_menus() {
+        let s: Spot = serde_json::from_str(
+            r#"{"board":"Ah Kd 7c","oop_range":"QQ","ip_range":"JJ","pot":10,"stack":1000,
+                "flop":{"bet":[50],"allin":false},
+                "flop_ip":{"bet":[100],"allin":false},
+                "turn":{"bet":[50],"donk":[25],"allin":false},
+                "river":{"bet":[50],"allin":false},
+                "target_exploitability":0.1,"max_iterations":10}"#,
+        )
+        .unwrap();
+        s.validate().unwrap();
+        let card = |c: &str| crate::cards::parse_card(c).unwrap();
+        let deal = |c: &str| Deal {
+            card: card(c),
+            mirrors: Vec::new(),
+        };
+        let mut deals = vec![Vec::new(); NO_CARD + 1];
+        deals[NO_CARD] = vec![deal("2s")];
+        deals[card("2s") as usize] = vec![deal("3h")];
+        let root = Builder::new(&s, Street::Flop, [1, 1], &deals).build();
+        assert_eq!(amounts(&root), vec![0.0, 5.0]);
+        let ip = child(&root, 0);
+        assert_eq!(amounts(ip), vec![0.0, 10.0]);
+        // IP bets the flop, OOP calls: a turn chance node, then OOP donks
+        let Node::Chance { cards, .. } = child(child(ip, 1), 1) else {
+            unreachable!()
+        };
+        assert_eq!(*cards, 45.0);
+        let turn = child(child(child(ip, 1), 1), 0);
+        assert_eq!(amounts(turn), vec![0.0, 7.5]);
+        // check, check on the turn: a river chance node on the turn and river slot
+        let Node::Chance { cards, children, .. } = child(child(turn, 0), 0) else {
+            unreachable!()
+        };
+        assert_eq!(*cards, 44.0);
+        let Node::Decision { children, .. } = &children[0] else {
+            unreachable!()
+        };
+        let Node::Decision { children, .. } = &children[0] else {
+            unreachable!()
+        };
+        let Node::Showdown { board, .. } = &children[0] else {
+            unreachable!()
+        };
+        assert_eq!(*board, river_slot(card("2s") as usize, card("3h")));
+    }
+
+    #[test]
     fn raise_multiples_scale_the_bet_faced() {
         let mut s = spot(10_000.0);
         s.raise_cap = 2;
@@ -590,7 +772,7 @@ mod tests {
         s.river.raise = Vec::new();
         s.river.raise_x = vec![2.5];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = root else {
             unreachable!()
         };
@@ -623,7 +805,7 @@ mod tests {
         let mut t = s.clone();
         t.board = "Ah Kd 7c 2s".into();
         t.turn = Some(s.river.clone());
-        let root = Builder::new(&t, false, [1, 1], Vec::new()).build();
+        let root = Builder::new(&t, Street::Turn, [1, 1], &no_deals()).build();
         assert_eq!(
             match root {
                 Node::Decision { actions, .. } => actions[1].amount,
@@ -640,7 +822,7 @@ mod tests {
         s.river.raise = Vec::new();
         s.river.raise_x = vec![1.5, 2.0];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = &root else {
             unreachable!()
         };
@@ -664,7 +846,7 @@ mod tests {
         turn.allin = false;
         s.turn = Some(turn);
         // pot 10, stack 40: the geometric bet is the pot bet, offered once
-        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::Turn, [1, 1], &no_deals()).build();
         let Node::Decision { actions, .. } = &root else {
             unreachable!()
         };
@@ -679,7 +861,7 @@ mod tests {
         let turn = s.turn.as_mut().unwrap();
         turn.bet = Vec::new();
         turn.allin = true;
-        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::Turn, [1, 1], &no_deals()).build();
         let Node::Decision { actions, .. } = &root else {
             unreachable!()
         };
@@ -695,7 +877,7 @@ mod tests {
         s.river.bet = vec![50.0];
         s.river.raise = vec![20.0, 25.0];
         s.river.allin = false;
-        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
         let Node::Decision { children, .. } = &root else {
             unreachable!()
         };

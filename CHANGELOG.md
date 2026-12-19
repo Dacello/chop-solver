@@ -2,6 +2,13 @@
 
 ## 0.3.0 (2026-12-18)
 
+- Flop spots: a three-card board with `flop`, `turn` and `river` menus deals
+  every turn and river card, sharing subtrees between cards that differ by a
+  suit swap. `flop_ip` gives the in-position player its own flop menu, and a
+  turn menu's `donk` sizes apply when the out-of-position player leads into
+  the flop's aggressor.
+- `chop-solver estimate` and `solve::estimate` size a spot's tree, memory
+  and time per iteration without building it.
 - `raise_chips` in a bet menu adds raises to exact amounts in chips.
 - Range shorthand: `22+`, `A2s+`, and spans such as `TT-77`, `KTo-K8o`,
   `K9s-K6s` and `AK-AQ`.

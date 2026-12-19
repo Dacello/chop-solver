@@ -4,7 +4,7 @@
 [![docs.rs](https://img.shields.io/docsrs/chop-solver)](https://docs.rs/chop-solver)
 [![CI](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml)
 
-A heads-up no-limit hold'em solver for turn and river spots, written in
+A heads-up no-limit hold'em solver for flop, turn and river spots, written in
 Rust. It uses Discounted CFR (Brown and Sandholm 2019) and measures
 exploitability with an exact best response.
 
@@ -20,11 +20,13 @@ that app.
 ## Scope
 
 - Heads-up only, two players.
-- Turn and river spots. A turn spot deals every river card. Flop and
-  preflop spots are not supported.
-- The whole tree is held in memory, so wide ranges with many bet sizes on
-  the turn need more memory and time. `max_memory_mb` guards against trees
-  that are too large.
+- Flop, turn and river spots. A flop spot deals every turn and river card,
+  a turn spot every river card. Preflop spots are not supported.
+- The whole tree is held in memory, so wide ranges with many bet sizes need
+  more memory and time. `max_memory_mb` refuses spots that would need more
+  memory, and `chop-solver estimate` sizes a spot before solving it. A flop
+  spot with wide ranges and one bet and raise size per street needs about
+  2.8 GB, or 1.7 GB with `"storage": "i16"`.
 
 ## Install
 
@@ -51,6 +53,22 @@ chop-solver solve spot.json --threads 2
 It reads one spot from a JSON file and prints the solution as JSON on
 stdout. Errors go to stderr with a non-zero exit code. `--threads` overrides
 the spot's `threads` field.
+
+```sh
+chop-solver estimate spot.json
+```
+
+It sizes the spot's tree without building it:
+
+```json
+{"tree_nodes": 922164, "cells_mb": 1559.2, "total_mb": 1746.0, "fits": false, "seconds_per_iteration": 1.67}
+```
+
+`total_mb` is the regrets and strategy sums (`cells_mb`), the tree's nodes
+and the showdown tables. It is what `max_memory_mb` limits, and `fits` says
+whether the spot is within it. Peak resident memory runs 10 to 20% over it,
+so leave that much headroom. `seconds_per_iteration` is a rough
+guide for two threads on an Apple M5, exploitability checks included.
 
 A river spot:
 
@@ -82,6 +100,24 @@ A turn spot has a four-card board and a `turn` menu as well:
   "target_exploitability": 0.3,
   "max_iterations": 2000,
   "lines": [[]]
+}
+```
+
+A flop spot has a three-card board and `flop` and `turn` menus:
+
+```json
+{
+  "board": "Ks 7d 2c",
+  "oop_range": "AA,KK,77,AK,KQs,QJs,T9s",
+  "ip_range": "QQ,JJ,AK,KJs,A7s,65s",
+  "pot": 6,
+  "stack": 97,
+  "flop": {"bet": [33], "raise": [300]},
+  "turn": {"bet": [66], "raise": [300]},
+  "river": {"bet": [75], "raise": [300]},
+  "target_exploitability": 0.5,
+  "max_iterations": 2000,
+  "lines": [[], ["check"]]
 }
 ```
 
@@ -121,21 +157,22 @@ has behind at the start of the street.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `board` | yes | Four cards for a turn spot, five for a river spot, like `"Qs 9h 4d 2c"`. |
+| `board` | yes | Three cards for a flop spot, four for a turn spot, five for a river spot, like `"Qs 9h 4d 2c"`. |
 | `oop_range`, `ip_range` | yes | Weighted ranges, see below. |
 | `pot` | yes | Pot at the start of the street. |
 | `stack` | yes | Effective stack behind at the start of the street. |
-| `turn` | turn spots | Bet menu for the turn. |
+| `flop` | flop spots | Bet menu for the flop. |
+| `turn` | flop and turn spots | Bet menu for the turn. |
 | `river` | yes | Bet menu for the river. |
-| `turn_ip`, `river_ip` | no | The in-position player's menus, when they differ. `turn` and `river` then apply to the out-of-position player only. |
+| `flop_ip`, `turn_ip`, `river_ip` | no | The in-position player's menus, when they differ. `flop`, `turn` and `river` then apply to the out-of-position player only. |
 | `target_exploitability` | yes | Stop once exploitability is at or under this percent of the pot. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
 | `max_seconds` | no | Stop after this many seconds. |
 | `threads` | no | Threads for the CLI. Default 2. |
 | `allin_threshold` | no | A bet or raise that puts in at least this share of the stack becomes an all-in. Default 0.95. |
 | `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
-| `max_memory_mb` | no | Refuse trees that would need more memory than this. Default 1024. |
-| `isomorphism` | no | On a turn board where two suits can be swapped without changing the board or either range, river cards that differ only by that swap share one subtree. Default `true`. |
+| `max_memory_mb` | no | Refuse spots whose tree, regrets, strategy sums and showdown tables would need more memory than this. Default 1024. |
+| `isomorphism` | no | Where two suits can be swapped without changing the board or either range, turn and river cards that differ only by that swap share one subtree. Default `true`. |
 | `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
 | `lines` | no | Decisions to report, see below. |
 
@@ -146,7 +183,7 @@ A bet menu:
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
 | `raise` | Raise sizes as percents of the pot after calling. Like every raise size, one below a legal min-raise is skipped unless it is all-in. |
-| `donk` | River menu of a turn spot only, refused on a river spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the turn, in place of `bet`. |
+| `donk` | Turn menu of a flop spot, or river menu of a flop or turn spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the street before, in place of `bet`. |
 | `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
 | `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1, and a raise below a legal min-raise is skipped unless it is all-in. |
 | `bet_geometric` | Whether to offer the bet that, made at the same share of the pot on every street left, gets the shorter stack all in by the river. Default `false`. |
@@ -179,7 +216,8 @@ Each entry in `lines` names one decision by the actions that lead to it
 from the start of the street. `[]` is the first decision. Steps are
 `check`, `call`, `fold`, `allin`, `bet:X` and `raise:X`, where `X` is the
 amount in chips and picks the nearest size offered. Lines stay on the
-spot's own street: on a turn spot they can't go past the river card.
+spot's own street: on a flop spot they can't go past the turn card, and on
+a turn spot past the river card.
 
 ## Output
 

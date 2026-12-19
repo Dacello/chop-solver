@@ -20,6 +20,27 @@ type Sums = (f32, [f32; 52]);
 const ALPHA: f64 = 1.5;
 const GAMMA: f64 = 2.0;
 
+/// What an iteration keeps of the positive regrets, the negative regrets and
+/// the strategy sums before it adds to them.
+#[derive(Clone, Copy)]
+struct Keep {
+    positive: f32,
+    negative: f32,
+    sum: f32,
+}
+
+impl Keep {
+    fn at(iteration: u32) -> Keep {
+        let t = iteration as f64;
+        let ta = t.powf(ALPHA);
+        Keep {
+            positive: (ta / (ta + 1.0)) as f32,
+            negative: 0.5,
+            sum: (t / (t + 1.0)).powf(GAMMA) as f32,
+        }
+    }
+}
+
 /// Packs indices under 4096 into one word, twelve bits each, so a hot loop
 /// loads them together. A range has at most 1326 combos.
 fn pack<const N: usize>(fields: [u16; N]) -> u64 {
@@ -563,7 +584,7 @@ fn train(
     ro: &[f32],
     live: bool,
     out: &mut [f32],
-    iteration: u32,
+    keep: Keep,
 ) {
     match node {
         Node::Fold { .. } | Node::Showdown { .. } if !live => out.fill(0.0),
@@ -580,9 +601,9 @@ fn train(
                     if live {
                         let mut ro2 = take(ro.len());
                         let child_live = g.without_into(1 - t, ro, c, &mut ro2);
-                        train(g, child, t, &rt2, &ro2, child_live, &mut sub, iteration);
+                        train(g, child, t, &rt2, &ro2, child_live, &mut sub, keep);
                     } else {
-                        train(g, child, t, &rt2, ro, false, &mut sub, iteration);
+                        train(g, child, t, &rt2, ro, false, &mut sub, keep);
                     }
                     sub
                 })
@@ -630,16 +651,7 @@ fn train(
                 for (k, child) in children.iter_mut().enumerate() {
                     if !(live && child.is_terminal()) {
                         scale_into(rt, &s, k, &mut reach);
-                        train(
-                            g,
-                            child,
-                            t,
-                            &reach,
-                            ro,
-                            live,
-                            &mut cf[k * m..(k + 1) * m],
-                            iteration,
-                        );
+                        train(g, child, t, &reach, ro, live, &mut cf[k * m..(k + 1) * m], keep);
                     }
                 }
                 out[..m].fill(0.0);
@@ -649,19 +661,17 @@ fn train(
                         *o += x * y;
                     }
                 }
-                let ta = (iteration as f64).powf(ALPHA);
-                let keep_pos = (ta / (ta + 1.0)) as f32;
-                let keep_sum = ((iteration as f64) / (iteration as f64 + 1.0)).powf(GAMMA) as f32;
                 let out = &out[..m];
+                let (positive, negative, kept) = (keep.positive, keep.negative, keep.sum);
                 for k in 0..a {
                     let span = k * m..(k + 1) * m;
                     let regret = regret[span.clone()].iter_mut().zip(&cf[span.clone()]).zip(out);
                     for ((r, c), o) in regret {
-                        *r = *r * if *r > 0.0 { keep_pos } else { 0.5 } + c - o;
+                        *r = *r * if *r > 0.0 { positive } else { negative } + c - o;
                     }
                     let sum = sum[span.clone()].iter_mut().zip(&s[span]).zip(rt);
                     for ((x, y), r) in sum {
-                        *x = *x * keep_sum + r * y;
+                        *x = *x * kept + r * y;
                     }
                 }
             } else {
@@ -673,7 +683,7 @@ fn train(
                     let mut r = take(m);
                     for (k, child) in children.iter_mut().enumerate() {
                         let child_live = scale_into(ro, &s, k, &mut r);
-                        train(g, child, t, rt, &r, child_live, &mut sub, iteration);
+                        train(g, child, t, rt, &r, child_live, &mut sub, keep);
                         for (o, x) in out.iter_mut().zip(sub.iter()) {
                             *o += x;
                         }
@@ -681,7 +691,7 @@ fn train(
                 } else {
                     // the opponent's reach is all zero, and stays zero below
                     for child in children.iter_mut() {
-                        train(g, child, t, rt, ro, false, &mut sub, iteration);
+                        train(g, child, t, rt, ro, false, &mut sub, keep);
                     }
                 }
             }
@@ -1012,7 +1022,16 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     for it in 1..=spot.max_iterations {
         for t in 0..2 {
             let mut out = vec![0.0; roots[t].len()];
-            train(&game, &mut root, t, &roots[t], &roots[1 - t], true, &mut out, it);
+            train(
+                &game,
+                &mut root,
+                t,
+                &roots[t],
+                &roots[1 - t],
+                true,
+                &mut out,
+                Keep::at(it),
+            );
         }
         iterations = it;
         let late = spot

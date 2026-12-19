@@ -13,6 +13,8 @@
   unchanged.
 - `raise_x` raises to a multiple of the bet faced, and `bet_geometric` offers
   the bet that gets all in by the river at an even share of the pot.
+- Percent `raise` sizes smaller than a min-raise are dropped unless they are
+  all-in. This changes results for menus that had such sizes.
 
 ## 0.2.0 (2026-12-18)
 

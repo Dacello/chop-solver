@@ -145,7 +145,7 @@ A bet menu:
 |---|---|
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
-| `raise` | Raise sizes as percents of the pot after calling. |
+| `raise` | Raise sizes as percents of the pot after calling. Like every raise size, one below a legal min-raise is skipped unless it is all-in. |
 | `donk` | River menu of a turn spot only, refused on a river spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the turn, in place of `bet`. |
 | `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
 | `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1, and a raise below a legal min-raise is skipped unless it is all-in. |

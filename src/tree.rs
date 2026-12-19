@@ -194,6 +194,12 @@ impl<'a> Builder<'a> {
                 for chips in &menu.bet_chips {
                     push(&mut out, Kind::Bet, *chips);
                 }
+                if menu.bet_geometric {
+                    let streets = if s.river { 1.0 } else { 2.0 };
+                    let stack = behind.min(self.behind(s, o));
+                    let share = ((1.0 + 2.0 * stack / pot).powf(1.0 / streets) - 1.0) / 2.0;
+                    push(&mut out, Kind::Bet, share * pot);
+                }
                 if menu.allin {
                     push(&mut out, Kind::AllIn, behind);
                 }
@@ -215,7 +221,8 @@ impl<'a> Builder<'a> {
                     push(&mut out, Kind::Raise, facing + pct / 100.0 * after_call);
                 }
                 let threshold = self.spot.allin_threshold * behind;
-                for to in &menu.raise_chips {
+                let multiples = menu.raise_x.iter().map(|x| x * s.street[o]);
+                for to in multiples.chain(menu.raise_chips.iter().copied()) {
                     let add = to - s.street[p];
                     let all_in = add >= behind - SAME || add >= threshold;
                     // a raise must add at least the bet or raise it answers
@@ -571,5 +578,112 @@ mod tests {
         };
         assert_eq!(actions[2].kind, Kind::AllIn);
         assert_eq!(actions[2].amount, 20.0);
+    }
+
+    #[test]
+    fn raise_multiples_scale_the_bet_faced() {
+        let mut s = spot(10_000.0);
+        s.raise_cap = 2;
+        s.river.bet = vec![50.0];
+        s.river.raise = Vec::new();
+        s.river.raise_x = vec![2.5];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = root else {
+            unreachable!()
+        };
+        // check, bet 5: IP raises to 12.5, then OOP re-raises to 31.25
+        let Node::Decision {
+            actions, children, ..
+        } = &children[1]
+        else {
+            unreachable!()
+        };
+        assert_eq!(actions[2].amount, 12.5);
+        let Node::Decision { actions, .. } = &children[2] else {
+            unreachable!()
+        };
+        assert_eq!(actions[2].amount, 31.25);
+    }
+
+    #[test]
+    fn geometric_bets_get_all_in_by_the_river() {
+        let mut s = spot(40.0);
+        s.river.bet = Vec::new();
+        s.river.bet_geometric = true;
+        s.river.allin = false;
+        // one street left: the geometric bet is the whole stack
+        let acts = root_actions(&s);
+        assert_eq!(acts[1].kind, Kind::AllIn);
+        assert_eq!(acts[1].amount, 40.0);
+        // two streets with pot 10 and stack 40: (1 + 8)^(1/2) = 3, so a bet
+        // of the pot each street, 10 then 30
+        let mut t = s.clone();
+        t.board = "Ah Kd 7c 2s".into();
+        t.turn = Some(s.river.clone());
+        let root = Builder::new(&t, false, [1, 1], Vec::new()).build();
+        assert_eq!(
+            match root {
+                Node::Decision { actions, .. } => actions[1].amount,
+                _ => unreachable!(),
+            },
+            10.0
+        );
+    }
+
+    #[test]
+    fn raise_multiples_below_a_min_raise_are_dropped() {
+        let mut s = spot(10_000.0);
+        s.river.bet = vec![50.0];
+        s.river.raise = Vec::new();
+        s.river.raise_x = vec![1.5, 2.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        // facing a bet of 5: 1.5x is a raise to 7.5, under the min-raise to 10
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 5.0, 10.0]
+        );
+    }
+
+    #[test]
+    fn geometric_bets_merge_with_equal_sizes_and_all_ins() {
+        let mut s = spot(40.0);
+        s.board = "Ah Kd 7c 2s".into();
+        let mut turn = s.river.clone();
+        turn.bet = vec![100.0];
+        turn.bet_geometric = true;
+        turn.allin = false;
+        s.turn = Some(turn);
+        // pot 10, stack 40: the geometric bet is the pot bet, offered once
+        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let Node::Decision { actions, .. } = &root else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 10.0]
+        );
+        // stack 12: the geometric bet of about 4.22 is over 30% of the stack,
+        // so it becomes the all-in, which the menu offers too
+        s.stack = 12.0;
+        s.allin_threshold = 0.3;
+        let turn = s.turn.as_mut().unwrap();
+        turn.bet = Vec::new();
+        turn.allin = true;
+        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let Node::Decision { actions, .. } = &root else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| (a.kind, a.amount)).collect::<Vec<_>>(),
+            vec![(Kind::Check, 0.0), (Kind::AllIn, 12.0)]
+        );
     }
 }

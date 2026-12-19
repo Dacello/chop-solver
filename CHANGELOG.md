@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `"storage": "i16"` keeps regrets and strategy sums in 16 bits, for
+  about half the memory. The default stays `"f32"`, and its results are
+  unchanged.
+
 ## 0.2.0 (2026-12-18)
 
 - About 2.7x faster on deep-stacked turn spots.

@@ -2,6 +2,7 @@
 //! costs. Amounts are exact; nothing is rounded to whole chips.
 
 use crate::cards::Card;
+use crate::cells::Cells;
 use crate::spot::{Menu, Spot};
 use serde::Serialize;
 
@@ -42,9 +43,8 @@ pub enum Node {
         player: usize,
         actions: Vec<Action>,
         children: Vec<Node>,
-        /// Regrets and strategy sums, action-major: `[action * combos + combo]`.
-        regret: Vec<f32>,
-        sum: Vec<f32>,
+        regret: Cells,
+        sum: Cells,
     },
     Chance {
         deals: Vec<Deal>,
@@ -109,8 +109,8 @@ impl<'a> Builder<'a> {
             deals,
             nodes: 0,
             cells: 0,
-            // regrets and strategy sums are two f32 per cell
-            max_cells: spot.max_memory_mb.saturating_mul(1 << 20) / 8,
+            // a regret and a strategy sum per cell
+            max_cells: spot.max_memory_mb.saturating_mul(1 << 20) / (2 * spot.storage.bytes()),
             over_budget: false,
         }
     }
@@ -224,8 +224,8 @@ impl<'a> Builder<'a> {
             player: s.player,
             actions,
             children,
-            regret: vec![0.0; size],
-            sum: vec![0.0; size],
+            regret: Cells::zeros(size, self.spot.storage),
+            sum: Cells::zeros(size, self.spot.storage),
         }
     }
 

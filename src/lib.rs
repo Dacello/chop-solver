@@ -22,6 +22,7 @@
 //! ```
 
 pub mod cards;
+pub mod cells;
 pub mod eval;
 pub mod range;
 pub mod solve;

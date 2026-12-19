@@ -108,6 +108,48 @@ fn isomorphic_river_cards_share_a_subtree() {
     }
 }
 
+/// 16-bit regrets and strategy sums reach the same target and strategies.
+#[test]
+fn sixteen_bit_storage_matches_full_precision() {
+    let solved = |storage: &str| {
+        let s = spot(&format!(
+            r#"{{"board": "Qs 9s 4h 2h", "oop_range": "AQ,KQs,99,44,JTs,65s,A5s",
+                "ip_range": "QJs,TT,88,AJs,KTs,76s",
+                "pot": 10, "stack": 30,
+                "turn": {{"bet": [33, 66, 125], "raise": [300]}},
+                "river": {{"bet": [66], "raise": [300]}},
+                "target_exploitability": 0.05, "max_iterations": 4000, "threads": 2,
+                "storage": "{storage}", "lines": [[]]}}"#
+        ));
+        solve(&s).unwrap()
+    };
+    let (full, half) = (solved("f32"), solved("i16"));
+    assert!(half.exploitability_pct <= 0.05, "{}", half.exploitability_pct);
+    let pairs = full.nodes[0].combos.iter().zip(&half.nodes[0].combos);
+    let mut worst = 0.0f32;
+    for (a, b) in pairs {
+        for (x, y) in a.strategy.iter().zip(&b.strategy) {
+            worst = worst.max((x - y).abs());
+        }
+    }
+    assert!(worst < 0.05, "strategies differ by {worst}");
+}
+
+/// A tree too big for 32-bit storage fits in 16-bit.
+#[test]
+fn sixteen_bit_storage_fits_twice_the_tree() {
+    let s = |storage: &str| {
+        spot(&format!(
+            r#"{{"board": "Kc Td 7h 4s", "oop_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ,KQ",
+                "ip_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ,KQ", "pot": 10, "stack": 100,
+                "turn": {{"bet": [33, 66]}}, "river": {{"bet": [33, 66]}},
+                "target_exploitability": 100, "max_iterations": 1, "max_memory_mb": 4, "storage": "{storage}"}}"#
+        ))
+    };
+    assert!(solve(&s("f32")).is_err());
+    assert!(solve(&s("i16")).is_ok());
+}
+
 /// A board with four suits and no pair leaves nothing to swap.
 #[test]
 fn a_rainbow_board_shares_nothing() {

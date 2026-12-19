@@ -1190,10 +1190,10 @@ pub struct Estimate {
 
 /// Nanoseconds per cell and per terminal combo in an iteration on two
 /// threads, exploitability checks included, measured on the bench turn spots
-/// and on small flops. A flop's checks cost more, because the best response
+/// and on flops. A flop's checks cost more, because the best response
 /// plays out every card a suit swap stands for.
 const NANOS_PER_UNIT: f64 = 1.5;
-const FLOP_NANOS_PER_UNIT: f64 = 2.5;
+const FLOP_NANOS_PER_UNIT: f64 = 2.0;
 
 /// Sizes the spot's tree and memory without allocating it.
 pub fn estimate(spot: &Spot) -> Result<Estimate, String> {

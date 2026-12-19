@@ -292,12 +292,14 @@ impl<'a> Builder<'a> {
                 behind > facing + SAME && self.behind(s, o) > SAME && s.raises < self.spot.raise_cap;
             if can_raise {
                 let after_call = self.pot(s) + facing;
-                for pct in &menu.raise {
-                    push(&mut out, Kind::Raise, facing + pct / 100.0 * after_call);
-                }
                 let threshold = self.spot.allin_threshold * behind;
+                let percents = menu
+                    .raise
+                    .iter()
+                    .map(|pct| s.street[o] + pct / 100.0 * after_call);
                 let multiples = menu.raise_x.iter().map(|x| x * s.street[o]);
-                for to in multiples.chain(menu.raise_chips.iter().copied()) {
+                let chips = menu.raise_chips.iter().copied();
+                for to in percents.chain(multiples).chain(chips) {
                     let add = to - s.street[p];
                     let all_in = add >= behind - SAME || add >= threshold;
                     // a raise must add at least the bet or raise it answers
@@ -866,6 +868,27 @@ mod tests {
         assert_eq!(
             actions.iter().map(|a| (a.kind, a.amount)).collect::<Vec<_>>(),
             vec![(Kind::Check, 0.0), (Kind::AllIn, 12.0)]
+        );
+    }
+
+    #[test]
+    fn percent_raises_below_a_min_raise_are_dropped() {
+        let mut s = spot(10_000.0);
+        s.river.bet = vec![50.0];
+        s.river.raise = vec![20.0, 25.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, Street::River, [1, 1], &[]).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        // facing a bet of 5 with 20 in the pot after calling: 20% adds 4, under
+        // the min-raise; 25% adds 5 and raises to 10
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 5.0, 10.0]
         );
     }
 }

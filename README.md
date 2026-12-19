@@ -61,12 +61,13 @@ chop-solver estimate spot.json
 It sizes the spot's tree without building it:
 
 ```json
-{"tree_nodes": 922164, "cells_mb": 1559.2, "total_mb": 1746.0, "fits": false, "seconds_per_iteration": 2.09}
+{"tree_nodes": 922164, "cells_mb": 1559.2, "total_mb": 1746.0, "fits": false, "seconds_per_iteration": 1.67}
 ```
 
 `total_mb` is the regrets and strategy sums (`cells_mb`), the tree's nodes
 and the showdown tables. It is what `max_memory_mb` limits, and `fits` says
-whether the spot is within it. Peak resident memory runs about 20% over it. `seconds_per_iteration` is a rough
+whether the spot is within it. Peak resident memory runs 10 to 20% over it,
+so leave that much headroom. `seconds_per_iteration` is a rough
 guide for two threads on an Apple M5, exploitability checks included.
 
 A river spot:
@@ -181,7 +182,7 @@ A bet menu:
 |---|---|
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
-| `raise` | Raise sizes as percents of the pot after calling. |
+| `raise` | Raise sizes as percents of the pot after calling. Like every raise size, one below a legal min-raise is skipped unless it is all-in. |
 | `donk` | Turn menu of a flop spot, or river menu of a flop or turn spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the street before, in place of `bet`. |
 | `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
 | `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1, and a raise below a legal min-raise is skipped unless it is all-in. |

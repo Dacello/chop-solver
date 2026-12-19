@@ -136,6 +136,7 @@ has behind at the start of the street.
 | `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
 | `max_memory_mb` | no | Refuse trees that would need more memory than this. Default 1024. |
 | `isomorphism` | no | On a turn board where two suits can be swapped without changing the board or either range, river cards that differ only by that swap share one subtree. Default `true`. |
+| `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
 | `lines` | no | Decisions to report, see below. |
 
 A bet menu:

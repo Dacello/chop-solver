@@ -2,6 +2,7 @@
 //! costs. Amounts are exact; nothing is rounded to whole chips.
 
 use crate::cards::Card;
+use crate::cells::Cells;
 use crate::spot::{Menu, Spot};
 use serde::Serialize;
 
@@ -42,9 +43,8 @@ pub enum Node {
         player: usize,
         actions: Vec<Action>,
         children: Vec<Node>,
-        /// Regrets and strategy sums, action-major: `[action * combos + combo]`.
-        regret: Vec<f32>,
-        sum: Vec<f32>,
+        regret: Cells,
+        sum: Cells,
     },
     Chance {
         deals: Vec<Deal>,
@@ -90,8 +90,8 @@ pub struct Builder<'a> {
     deals: Vec<Deal>,
     pub nodes: usize,
     /// Regret and strategy-sum entries allocated so far.
-    cells: usize,
-    max_cells: usize,
+    bytes: usize,
+    max_bytes: usize,
     /// Set once the tree outgrows its node or memory budget; building then
     /// stops adding decisions.
     pub over_budget: bool,
@@ -112,9 +112,8 @@ impl<'a> Builder<'a> {
             combos,
             deals,
             nodes: 0,
-            cells: 0,
-            // regrets and strategy sums are two f32 per cell
-            max_cells: spot.max_memory_mb.saturating_mul(1 << 20) / 8,
+            bytes: 0,
+            max_bytes: spot.max_memory_mb.saturating_mul(1 << 20),
             over_budget: false,
         }
     }
@@ -235,8 +234,9 @@ impl<'a> Builder<'a> {
     fn decision(&mut self, s: State) -> Node {
         self.nodes += 1;
         let actions = self.actions(&s);
-        self.cells += actions.len() * self.combos[s.player];
-        if self.over_budget || self.nodes > MAX_NODES || self.cells > self.max_cells {
+        let m = self.combos[s.player];
+        self.bytes += self.spot.storage.bytes(actions.len() * m, m);
+        if self.over_budget || self.nodes > MAX_NODES || self.bytes > self.max_bytes {
             self.over_budget = true;
             return Node::Showdown {
                 total: s.total,
@@ -249,8 +249,8 @@ impl<'a> Builder<'a> {
             player: s.player,
             actions,
             children,
-            regret: vec![0.0; size],
-            sum: vec![0.0; size],
+            regret: Cells::zeros(size, m, self.spot.storage),
+            sum: Cells::zeros(size, m, self.spot.storage),
         }
     }
 

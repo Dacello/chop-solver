@@ -8,6 +8,9 @@
 - `turn_ip` and `river_ip` give the in-position player its own menus, and a
   river menu's `donk` sizes apply when the out-of-position player leads into
   the turn's aggressor.
+- `"storage": "i16"` keeps regrets and strategy sums in 16 bits, for
+  a little over half the memory. The default stays `"f32"`, and its results are
+  unchanged.
 
 ## 0.2.0 (2026-12-18)
 

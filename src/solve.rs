@@ -5,6 +5,7 @@
 //! pot plus the opponent's chips put in since, losing counts your own.
 
 use crate::cards::{card_name, Card};
+use crate::cells::Cells;
 use crate::eval::evaluate;
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
@@ -586,7 +587,38 @@ impl Drop for Buf {
     }
 }
 
-fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
+/// Runs `f` on `cells` as f32s and keeps what it leaves in them.
+fn with_cells<R>(cells: &mut Cells, f: impl FnOnce(&mut [f32]) -> R) -> R {
+    match cells {
+        Cells::Full(values) => f(values),
+        half => {
+            let mut values = take(half.len());
+            half.read(&mut values);
+            let r = f(&mut values);
+            half.write(&values);
+            r
+        }
+    }
+}
+
+/// Runs `f` on `cells` as f32s.
+fn read_cells<R>(cells: &Cells, f: impl FnOnce(&[f32]) -> R) -> R {
+    match cells {
+        Cells::Full(values) => f(values),
+        half => {
+            let mut values = take(half.len());
+            half.read(&mut values);
+            f(&values)
+        }
+    }
+}
+
+/// The average strategy from the strategy sums.
+fn average(sum: &Cells, actions: usize, combos: usize) -> Vec<f32> {
+    read_cells(sum, |sum| average_of(sum, actions, combos))
+}
+
+fn average_of(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
     let mut s = vec![0.0; sum.len()];
     for h in 0..combos {
         let total: f32 = (0..actions).map(|k| sum[k * combos + h]).sum();
@@ -688,45 +720,53 @@ fn train(
             let a = children.len();
             let m = g.combos[p].len();
             if p == t {
-                let mut s = take(a * m);
-                regret_match(regret, a, m, &mut s);
-                let mut cf = take(a * m);
-                let mut reach = take(m);
-                if live {
-                    g.terminals(children, t, ro, &mut cf);
-                }
-                for (k, child) in children.iter_mut().enumerate() {
-                    if !(live && child.is_terminal()) {
-                        scale_into(rt, &s, k, &mut reach);
-                        train(g, child, t, &reach, ro, live, &mut cf[k * m..(k + 1) * m], keep);
+                let s = with_cells(regret, |regret| {
+                    let mut s = take(a * m);
+                    regret_match(regret, a, m, &mut s);
+                    let mut cf = take(a * m);
+                    let mut reach = take(m);
+                    if live {
+                        g.terminals(children, t, ro, &mut cf);
                     }
-                }
-                out[..m].fill(0.0);
-                for k in 0..a {
-                    let (sk, ck) = (&s[k * m..(k + 1) * m], &cf[k * m..(k + 1) * m]);
-                    for ((o, x), y) in out.iter_mut().zip(sk).zip(ck) {
-                        *o += x * y;
+                    for (k, child) in children.iter_mut().enumerate() {
+                        if !(live && child.is_terminal()) {
+                            scale_into(rt, &s, k, &mut reach);
+                            train(g, child, t, &reach, ro, live, &mut cf[k * m..(k + 1) * m], keep);
+                        }
                     }
-                }
-                let out = &out[..m];
-                let (positive, negative, kept) = (keep.positive, keep.negative, keep.sum);
-                for k in 0..a {
-                    let span = k * m..(k + 1) * m;
-                    let regret = regret[span.clone()].iter_mut().zip(&cf[span.clone()]).zip(out);
-                    for ((r, c), o) in regret {
-                        *r = *r * if *r > 0.0 { positive } else { negative } + c - o;
+                    out[..m].fill(0.0);
+                    for k in 0..a {
+                        let (sk, ck) = (&s[k * m..(k + 1) * m], &cf[k * m..(k + 1) * m]);
+                        for ((o, x), y) in out.iter_mut().zip(sk).zip(ck) {
+                            *o += x * y;
+                        }
                     }
-                    let sum = sum[span.clone()].iter_mut().zip(&s[span]).zip(rt);
-                    for ((x, y), r) in sum {
-                        *x = *x * kept + r * y;
+                    let out = &out[..m];
+                    let (positive, negative) = (keep.positive, keep.negative);
+                    for k in 0..a {
+                        let span = k * m..(k + 1) * m;
+                        let regret = regret[span.clone()].iter_mut().zip(&cf[span]).zip(out);
+                        for ((r, c), o) in regret {
+                            *r = *r * if *r > 0.0 { positive } else { negative } + c - o;
+                        }
                     }
-                }
+                    s
+                });
+                with_cells(sum, |sum| {
+                    for k in 0..a {
+                        let span = k * m..(k + 1) * m;
+                        let sum = sum[span.clone()].iter_mut().zip(&s[span]).zip(rt);
+                        for ((x, y), r) in sum {
+                            *x = *x * keep.sum + r * y;
+                        }
+                    }
+                });
             } else {
                 out.fill(0.0);
                 let mut sub = take(out.len());
                 if live {
                     let mut s = take(a * m);
-                    regret_match(regret, a, m, &mut s);
+                    read_cells(regret, |regret| regret_match(regret, a, m, &mut s));
                     let mut r = take(m);
                     for (k, child) in children.iter_mut().enumerate() {
                         let child_live = scale_into(ro, &s, k, &mut r);

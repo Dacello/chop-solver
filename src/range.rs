@@ -22,6 +22,9 @@ impl Combo {
 /// Every combo a token names: a pair ("QQ"), suited ("AKs"), offsuit ("AKo"),
 /// both ("AK") or one exact combo ("AhKh").
 fn token_combos(token: &str) -> Result<Vec<[Card; 2]>, String> {
+    if !token.is_ascii() {
+        return Err(format!("range token {token:?} must be plain ASCII"));
+    }
     let chars: Vec<char> = token.chars().collect();
     if chars.len() == 4 {
         let a = parse_card(&token[0..2])?;
@@ -126,5 +129,6 @@ mod tests {
         assert!(parse_range("AKx", &[]).is_err());
         assert!(parse_range("AA:2", &[]).is_err());
         assert!(parse_range("22+", &[]).is_err());
+        assert!(parse_range("Aéhh", &[]).is_err());
     }
 }

@@ -14,6 +14,9 @@ pub fn suit(card: Card) -> u8 {
 }
 
 pub fn parse_card(text: &str) -> Result<Card, String> {
+    if !text.is_ascii() {
+        return Err(format!("card {text:?} must be plain ASCII"));
+    }
     let bytes = text.as_bytes();
     if bytes.len() != 2 {
         return Err(format!("card {text:?} must be a rank and a suit, like Ah"));
@@ -59,6 +62,9 @@ pub fn parse_suit(c: char) -> Result<u8, String> {
 
 /// A board written as "Ah Kd 2c", "Ah,Kd,2c" or "AhKd2c".
 pub fn parse_board(text: &str) -> Result<Vec<Card>, String> {
+    if !text.is_ascii() {
+        return Err(format!("board {text:?} must be plain ASCII"));
+    }
     let compact: String = text.chars().filter(|c| !c.is_whitespace() && *c != ',').collect();
     if !compact.len().is_multiple_of(2) {
         return Err(format!("board {text:?} has a dangling character"));
@@ -92,5 +98,6 @@ mod tests {
         assert_eq!(parse_board("Ah,Kd,2c").unwrap(), want);
         assert_eq!(parse_board("AhKd2c").unwrap(), want);
         assert!(parse_board("Ah Ah").is_err());
+        assert!(parse_board("AhKéd2c3s").is_err());
     }
 }

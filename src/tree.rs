@@ -74,7 +74,16 @@ pub struct Builder<'a> {
     board: Vec<Card>,
     combos: [usize; 2],
     pub nodes: usize,
+    /// Regret and strategy-sum entries allocated so far.
+    cells: usize,
+    max_cells: usize,
+    /// Set once the tree outgrows its node or memory budget; building then
+    /// stops adding decisions.
+    pub over_budget: bool,
 }
+
+/// Nodes a tree may have, whatever its memory.
+const MAX_NODES: usize = 500_000;
 
 const SAME: f32 = 1e-3;
 
@@ -85,6 +94,10 @@ impl<'a> Builder<'a> {
             board,
             combos,
             nodes: 0,
+            cells: 0,
+            // regrets and strategy sums are two f32 per cell
+            max_cells: spot.max_memory_mb.saturating_mul(1 << 20) / 8,
+            over_budget: false,
         }
     }
 
@@ -184,6 +197,14 @@ impl<'a> Builder<'a> {
     fn decision(&mut self, s: State) -> Node {
         self.nodes += 1;
         let actions = self.actions(&s);
+        self.cells += actions.len() * self.combos[s.player];
+        if self.over_budget || self.nodes > MAX_NODES || self.cells > self.max_cells {
+            self.over_budget = true;
+            return Node::Showdown {
+                total: s.total,
+                board: s.board,
+            };
+        }
         let children = actions.iter().map(|a| self.child(&s, a)).collect();
         let size = actions.len() * self.combos[s.player];
         Node::Decision {

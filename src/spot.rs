@@ -35,6 +35,72 @@ fn default_threads() -> usize {
     2
 }
 
+fn default_memory() -> usize {
+    1024
+}
+
+/// Largest pot or stack accepted, in chips.
+const MAX_CHIPS: f32 = 1e7;
+const MAX_SIZES: usize = 10;
+const MAX_RAISE_CAP: u32 = 8;
+const MAX_ITERATIONS: u32 = 100_000;
+const MAX_LINES: usize = 64;
+
+impl Menu {
+    fn validate(&self, street: &str) -> Result<(), String> {
+        if self.bet.len() + self.bet_chips.len() > MAX_SIZES || self.raise.len() > MAX_SIZES {
+            return Err(format!(
+                "the {street} menu has more than {MAX_SIZES} sizes of one kind"
+            ));
+        }
+        let percents = self.bet.iter().chain(&self.raise);
+        if percents.clone().any(|p| !p.is_finite() || *p < 1.0) {
+            return Err(format!(
+                "{street} bet and raise sizes must be at least 1 (percent of the pot)"
+            ));
+        }
+        if self.bet_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
+            return Err(format!("{street} bet_chips must be positive"));
+        }
+        Ok(())
+    }
+}
+
+impl Spot {
+    /// Rejects input that is malformed or would build an unreasonable tree.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.pot.is_finite() && self.pot > 0.0 && self.pot <= MAX_CHIPS) {
+            return Err(format!("pot must be positive and at most {MAX_CHIPS}"));
+        }
+        if !(self.stack.is_finite() && self.stack >= 0.0 && self.stack <= MAX_CHIPS) {
+            return Err(format!("stack must be between 0 and {MAX_CHIPS}"));
+        }
+        if let Some(turn) = &self.turn {
+            turn.validate("turn")?;
+        }
+        self.river.validate("river")?;
+        if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
+            return Err("allin_threshold must be in (0, 1]".into());
+        }
+        if self.raise_cap > MAX_RAISE_CAP {
+            return Err(format!("raise_cap must be at most {MAX_RAISE_CAP}"));
+        }
+        if !(self.target_exploitability.is_finite() && self.target_exploitability >= 0.0) {
+            return Err("target_exploitability must be a non-negative number".into());
+        }
+        if self.max_iterations == 0 || self.max_iterations > MAX_ITERATIONS {
+            return Err(format!("max_iterations must be between 1 and {MAX_ITERATIONS}"));
+        }
+        if self.max_seconds.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+            return Err("max_seconds must be positive".into());
+        }
+        if self.lines.len() > MAX_LINES {
+            return Err(format!("at most {MAX_LINES} lines"));
+        }
+        Ok(())
+    }
+}
+
 /// A heads-up spot at the start of the turn or the river. The out-of-position
 /// player acts first. Amounts are in chips (any unit, usually big blinds).
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +128,12 @@ pub struct Spot {
     pub max_iterations: u32,
     #[serde(default = "default_threads")]
     pub threads: usize,
+    /// Stop after this many seconds even if the target isn't reached.
+    #[serde(default)]
+    pub max_seconds: Option<f64>,
+    /// Refuse a tree whose regrets and strategy sums would need more memory.
+    #[serde(default = "default_memory")]
+    pub max_memory_mb: usize,
     /// Decision nodes to report, each a line of actions from the root such as
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]

@@ -136,7 +136,7 @@ impl Game {
     }
 
     /// Opponent reach that doesn't share a card with combo `h` of player `t`.
-    #[inline]
+    #[inline(always)]
     fn compatible(&self, t: usize, h: usize, reach: &[f32], total: f32, per_card: &[f32; 52]) -> f32 {
         let c = &self.combos[t][h];
         let same = self.twin[t][h];
@@ -389,6 +389,11 @@ enum Mode {
 
 /// Player `t`'s counterfactual values with the opponent on its average strategy.
 fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32]) {
+    // no opponent combo gets here, so every value below is zero
+    if !node.is_terminal() && ro.iter().all(|&r| r == 0.0) {
+        out.fill(0.0);
+        return;
+    }
     match node {
         Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
         Node::Chance { cards, children } => {
@@ -412,7 +417,11 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
             let p = *player;
             let a = children.len();
             let m = g.combos[p].len();
-            let s = average(sum, a, m);
+            let s = if p == t && mode == Mode::Best {
+                Vec::new()
+            } else {
+                average(sum, a, m)
+            };
             let n = out.len();
             let mut sub = vec![0.0; n];
             if p == t {
@@ -499,8 +508,31 @@ pub struct NodeReport {
     pub combos: Vec<ComboReport>,
 }
 
+/// Why a solve stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    Target,
+    Iterations,
+    Deadline,
+}
+
+/// Iterations until the next exploitability check. A check costs about one
+/// iteration, so after two checks it fits exploitability falling as `t^-k`
+/// and waits for half the iterations that fit says are left, from 10 to 100.
+fn check_gap(last: Option<(u32, f64)>, it: u32, expl: f64, target: f64) -> u32 {
+    let Some((before, was)) = last else { return 10 };
+    if !(expl.is_finite() && was.is_finite() && expl > 0.0 && target > 0.0 && was > expl) {
+        return 10;
+    }
+    let k = (was / expl).ln() / (it as f64 / before as f64).ln();
+    let needed = it as f64 * (expl / target).powf(1.0 / k) - it as f64;
+    ((needed / 2.0).max(0.0) as u32).clamp(10, 100)
+}
+
 #[derive(Debug, Serialize)]
 pub struct Solution {
+    pub stopped: Stop,
     pub iterations: u32,
     pub exploitability_pct: f64,
     pub seconds: f64,
@@ -567,6 +599,9 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
     let m = g.combos[p].len();
     let s = average(sum, actions.len(), m);
     let (total, pc) = g.card_sums(o, &reach[o]);
+    // f32 card removal leaves residue when hero blocks every combo that gets
+    // here, so "nobody reaches" is judged against the reach that does
+    let none = 1e-6 * total.max(f32::MIN_POSITIVE);
     let mut values = vec![vec![0.0f32; m]; actions.len()];
     for (k, child) in children.iter().enumerate() {
         value(g, child, Mode::Average, p, &reach[o], &mut values[k]);
@@ -581,7 +616,7 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
                 reach: reach[p][h],
                 strategy: (0..actions.len()).map(|k| s[k * m + h]).collect(),
                 ev: (0..actions.len())
-                    .map(|k| (compat > 1e-12).then(|| values[k][h] / compat))
+                    .map(|k| (compat > none).then(|| values[k][h] / compat))
                     .collect(),
             }
         })
@@ -600,6 +635,7 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
 /// the requested lines.
 pub fn solve(spot: &Spot) -> Result<Solution, String> {
     let started = Instant::now();
+    spot.validate()?;
     let board = crate::cards::parse_board(&spot.board)?;
     if board.len() != 4 && board.len() != 5 {
         return Err("the board must have 4 (turn) or 5 (river) cards".into());
@@ -610,19 +646,39 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     let game = Game::new(spot, &board)?;
     let mut builder = Builder::new(spot, board, [game.combos[0].len(), game.combos[1].len()]);
     let mut root = builder.build();
+    if builder.over_budget {
+        return Err(format!(
+            "the tree needs more than {} MB or too many nodes: use fewer sizes or narrower ranges",
+            spot.max_memory_mb
+        ));
+    }
     let roots = [game.weights(0), game.weights(1)];
     let (mut iterations, mut expl) = (0, f64::INFINITY);
+    let mut stopped = Stop::Iterations;
+    let mut next_check = 10;
+    let mut last_check = None;
+    let target = spot.target_exploitability as f64;
     for it in 1..=spot.max_iterations {
         for t in 0..2 {
             let mut out = vec![0.0; roots[t].len()];
             train(&game, &mut root, t, &roots[t], &roots[1 - t], &mut out, it);
         }
         iterations = it;
-        if it % 10 == 0 || it == spot.max_iterations {
+        let late = spot
+            .max_seconds
+            .is_some_and(|s| started.elapsed().as_secs_f64() >= s);
+        if it >= next_check || it == spot.max_iterations || late {
             expl = exploitability(&game, &root);
-            if expl <= spot.target_exploitability as f64 {
+            if expl <= target {
+                stopped = Stop::Target;
                 break;
             }
+            if late {
+                stopped = Stop::Deadline;
+                break;
+            }
+            next_check = it + check_gap(last_check, it, expl, target);
+            last_check = Some((it, expl));
         }
     }
     let nodes = spot
@@ -635,6 +691,7 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         exploitability_pct: expl,
         seconds: started.elapsed().as_secs_f64(),
         tree_nodes: builder.nodes,
+        stopped,
         nodes,
     })
 }

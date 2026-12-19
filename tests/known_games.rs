@@ -79,3 +79,48 @@ fn rejects_bad_spots() {
     assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c 3s", {base}}}"#))).is_err());
     assert!(solve(&spot(&format!(r#"{{"board": "Ah Ad Kc Kd Ks", {base}}}"#))).is_err());
 }
+
+#[test]
+fn rejects_unsafe_input() {
+    let ok = r#""board": "Kc Td 7h 4s 2c", "oop_range": "AA", "ip_range": "KK", "river": {"bet": [50]},
+                "target_exploitability": 0.1, "max_iterations": 10"#;
+    let bad = [
+        r#""pot": 0, "stack": 50"#,
+        r#""pot": 10, "stack": 1e30"#,
+        r#""pot": 10, "stack": 50, "raise_cap": 1000"#,
+        r#""pot": 10, "stack": 50, "max_seconds": -1"#,
+    ];
+    for extra in bad {
+        assert!(solve(&spot(&format!("{{{ok}, {extra}}}"))).is_err(), "{extra}");
+    }
+    let tiny = r#"{"board": "Kc Td 7h 4s 2c", "oop_range": "AA", "ip_range": "KK", "pot": 10, "stack": 50,
+                   "river": {"bet": [0.01]}, "target_exploitability": 0.1, "max_iterations": 10}"#;
+    assert!(solve(&spot(tiny)).is_err());
+}
+
+/// A tree past its memory budget is refused before any solving.
+#[test]
+fn refuses_trees_over_budget() {
+    let s = spot(
+        r#"{"board": "Kc Td 7h 4s 2c", "oop_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ", "ip_range": "AA,KK,QQ,JJ,TT,AK,AQ,AJ",
+            "pot": 10, "stack": 10000, "raise_cap": 8,
+            "river": {"bet": [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], "raise": [10, 20, 30, 40, 50]},
+            "target_exploitability": 0.1, "max_iterations": 10, "max_memory_mb": 16}"#,
+    );
+    let err = solve(&s).unwrap_err();
+    assert!(err.contains("16 MB"), "{err}");
+}
+
+/// A deadline stops the solve and says so.
+#[test]
+fn stops_at_the_deadline() {
+    let s = spot(
+        r#"{"board": "Qs 9h 4d 2c", "oop_range": "AQ,KQs,99,44,JTs,65s,A5s,KK,QJ", "ip_range": "QJs,TT,88,AJs,KTs,76s,AA",
+            "pot": 10, "stack": 100,
+            "turn": {"bet": [33, 66, 125], "raise": [300]}, "river": {"bet": [66], "raise": [300]},
+            "target_exploitability": 0.0, "max_iterations": 100000, "max_seconds": 0.2, "threads": 1}"#,
+    );
+    let out = solve(&s).unwrap();
+    assert_eq!(out.stopped, chop_solver::solve::Stop::Deadline);
+    assert!(out.seconds < 2.0);
+}

@@ -37,8 +37,10 @@ and `stack` is what each player has behind at the start of the street.
   after calling. `bet_chips` adds exact sizes. An all-in is offered unless
   `"allin": false`, and any bet over `allin_threshold` (default 0.95) of
   the stack becomes one. `raise_cap` (default 3) limits raises per street.
-- The solve stops at `target_exploitability`, a percent of the pot, or at
-  `max_iterations`.
+- The solve stops at `target_exploitability`, a percent of the pot, at
+  `max_iterations`, or after `max_seconds`; `stopped` in the output says
+  which. A tree whose regrets would need more than `max_memory_mb`
+  (default 1024) is refused before solving, as is malformed input.
 - Each entry in `lines` names a decision by the actions that lead to it.
   The output gives, for every combo there, its reach, the average strategy
   and each action's EV.

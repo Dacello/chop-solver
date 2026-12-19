@@ -27,26 +27,39 @@ struct Facing {
 const ALPHA: f64 = 1.5;
 const GAMMA: f64 = 2.0;
 
+/// Packs indices under 4096 into one word, twelve bits each, so a hot loop
+/// loads them together. A range has at most 1326 combos.
+fn pack<const N: usize>(fields: [u16; N]) -> u64 {
+    assert!(N <= 5 && fields.iter().all(|&f| f < 4096));
+    fields.iter().rev().fold(0, |word, &f| word << 12 | f as u64)
+}
+
+/// Field `i` of a packed word.
+#[inline(always)]
+fn field(word: u64, i: u32) -> usize {
+    (word >> (12 * i)) as usize & 4095
+}
+
 /// One of a player's combos the board doesn't block, with where its
 /// showdown sums sit in the opponent's `Sweep`.
 #[derive(Clone, Copy)]
 struct Hand {
-    index: u16,
-    /// Positions in `Sweep::order` of the first opponent combo that isn't
-    /// weaker, and of the first that is stronger.
-    run: [u16; 2],
-    /// The same two positions in the running sums of each of its cards.
-    held: [[u16; 2]; 2],
+    /// Packed: the combo, then the positions in `Sweep::steps` of the first
+    /// opponent combo that isn't weaker and of the first that is stronger.
+    run: u64,
+    /// Packed: the same two positions in the running sums of its first
+    /// card, then of its second.
+    held: u64,
 }
 
-/// A player's live combos as the opponent at a showdown, weakest first.
+/// A player's live combos as the opponent at a showdown.
 struct Sweep {
-    order: Vec<u16>,
-    /// Running sums per card, two for each combo in `order`: entry `i` adds
-    /// the reach of combo `.1` to sum `.0` and is sum `52 + i`. Sums 0 to 51
-    /// are each card's empty sum. A card's combos come weakest first, and
-    /// the cards are interleaved.
-    held: Vec<[(u16, u16); 2]>,
+    /// One step per live combo, weakest first, packed: the combo, then two
+    /// additions to the running sums per card, each the sum to add to and
+    /// the combo whose reach to add. Addition `i` makes sum `52 + i`; sums 0
+    /// to 51 are each card's empty sum. A card's combos come weakest first,
+    /// and the cards are interleaved.
+    steps: Vec<u64>,
 }
 
 /// Per board: each player's live combos, their order by strength, and which
@@ -63,9 +76,12 @@ pub struct Game {
     /// For each combo, the index of the same two cards in the other range.
     twin: [Vec<i32>; 2],
     tables: Vec<Option<Table>>,
-    /// Each player's (combo, card) pairs for `card_sums`, two for each combo:
-    /// every card's first combo, then every card's second, and so on.
-    held: [Vec<[(u16, u8); 2]>; 2],
+    /// Each player's (combo, card) pairs for `card_sums`, two packed in a
+    /// word: every card's first combo, then every card's second, and so on.
+    held: [Vec<u64>; 2],
+    /// Each player's combos, packed: the two cards, then one more than the
+    /// combo's twin, or zero without one.
+    faces: [Vec<u64>; 2],
     /// Suit swaps that leave the board and both ranges as they are: for each
     /// player's combo, the combo it becomes.
     swaps: Vec<[Vec<u16>; 2]>,
@@ -99,7 +115,7 @@ fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
 
 /// The (combo, card) pairs of `combos`, a card's combos in order but the
 /// cards interleaved, so sums per card don't wait on one another.
-fn interleave(combos: &[Combo]) -> Vec<[(u16, u8); 2]> {
+fn interleave(combos: &[Combo]) -> Vec<u64> {
     let mut by_card: Vec<Vec<u16>> = vec![Vec::new(); 52];
     for (i, c) in combos.iter().enumerate() {
         by_card[c.cards[0] as usize].push(i as u16);
@@ -110,11 +126,15 @@ fn interleave(combos: &[Combo]) -> Vec<[(u16, u8); 2]> {
     for step in 0..longest {
         for (card, list) in by_card.iter().enumerate() {
             if let Some(&i) = list.get(step) {
-                out.push((i, card as u8));
+                out.push([i, card as u16]);
             }
         }
     }
-    out.as_chunks().0.to_vec()
+    let pairs: &[[[u16; 2]; 2]] = out.as_chunks().0;
+    pairs
+        .iter()
+        .map(|[a, b]| pack([a[0], a[1], b[0], b[1]]))
+        .collect()
 }
 
 impl Game {
@@ -140,6 +160,12 @@ impl Game {
                 .collect()
         });
         let held = [interleave(&combos[0]), interleave(&combos[1])];
+        let faces = [0, 1].map(|p: usize| {
+            let twins = combos[p].iter().zip(&twin[p]);
+            twins
+                .map(|(c, &twin)| pack([c.cards[0] as u16, c.cards[1] as u16, (twin + 1) as u16]))
+                .collect()
+        });
         // each suit plays as the lowest suit it can be swapped with
         let mut swaps = Vec::new();
         let mut plays_as = [(0u8, 0usize); 4];
@@ -174,6 +200,7 @@ impl Game {
             combos,
             twin,
             held,
+            faces,
             swaps,
             river,
             tables: (0..53).map(|_| None).collect(),
@@ -229,13 +256,13 @@ impl Game {
                 }
             }
             let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-            let mut held: Vec<(u16, u16)> = Vec::new();
+            let mut held: Vec<[u16; 2]> = Vec::new();
             let mut last: Vec<u16> = (0..52).collect();
             for step in 0..longest {
                 for (card, list) in lists.iter().enumerate() {
                     if let Some(&(strength, i)) = list.get(step) {
                         by_card[p][card].push((strength, last[card]));
-                        held.push((last[card], i));
+                        held.push([last[card], i]);
                         last[card] = (51 + held.len()) as u16;
                     }
                 }
@@ -243,14 +270,17 @@ impl Game {
             for (card, list) in by_card[p].iter_mut().enumerate() {
                 list.push((i32::MAX, last[card]));
             }
+            let pairs: &[[[u16; 2]; 2]] = held.as_chunks().0;
+            let steps = sorted[p].iter().zip(pairs);
             Sweep {
-                order: sorted[p].iter().map(|e| e.1 as u16).collect(),
-                held: held.as_chunks().0.to_vec(),
+                steps: steps
+                    .map(|(e, [a, b])| pack([e.1 as u16, a[0], a[1], b[0], b[1]]))
+                    .collect(),
             }
         });
         let hands = [0, 1].map(|p| {
             let theirs = &sorted[1 - p];
-            let mut hands: Vec<Hand> = sorted[p]
+            let mut hands: Vec<(usize, Hand)> = sorted[p]
                 .iter()
                 .map(|&(strength, i)| {
                     let below = |s: i32| theirs.partition_point(|e| e.0 < s) as u16;
@@ -259,15 +289,15 @@ impl Game {
                         let at = |s: i32| list[list.partition_point(|e| e.0 < s)].1;
                         [at(strength), at(strength + 1)]
                     });
-                    Hand {
-                        index: i as u16,
-                        run: [below(strength), below(strength + 1)],
-                        held,
-                    }
+                    let hand = Hand {
+                        run: pack([i as u16, below(strength), below(strength + 1)]),
+                        held: pack([held[0][0], held[0][1], held[1][0], held[1][1]]),
+                    };
+                    (i, hand)
                 })
                 .collect();
-            hands.sort_by_key(|h| h.index);
-            hands
+            hands.sort_by_key(|h| h.0);
+            hands.into_iter().map(|h| h.1).collect::<Vec<Hand>>()
         });
         Table {
             hands,
@@ -285,10 +315,10 @@ impl Game {
         // one loop, so the per-card sums fill the wait on the total's chain
         let mut total = 0.0;
         let mut per_card = [0.0f32; 64];
-        for (&r, pair) in reach.iter().zip(&self.held[opp]) {
+        for (&r, &pair) in reach.iter().zip(&self.held[opp]) {
             total += r;
-            per_card[pair[0].1 as usize & 63] += reach[pair[0].0 as usize];
-            per_card[pair[1].1 as usize & 63] += reach[pair[1].0 as usize];
+            per_card[field(pair, 1) & 63] += reach[field(pair, 0)];
+            per_card[field(pair, 3) & 63] += reach[field(pair, 2)];
         }
         (total, per_card[..52].try_into().expect("52 cards"))
     }
@@ -305,12 +335,17 @@ impl Game {
     /// What each of player `t`'s combos faces of the opponent's reach `ro`.
     fn facing(&self, t: usize, ro: &[f32]) -> Facing {
         let (total, per_card) = self.card_sums(1 - t, ro);
+        let mut cards = [0.0f32; 64];
+        cards[..52].copy_from_slice(&per_card);
         let m = self.combos[t].len();
         let (mut same, mut compatible) = (take(m), take(m));
-        let hands = self.combos[t].iter().zip(&self.twin[t]);
-        for ((c, &twin), (s, o)) in hands.zip(same.iter_mut().zip(compatible.iter_mut())) {
-            *s = if twin >= 0 { ro[twin as usize] } else { 0.0 };
-            *o = total - per_card[c.cards[0] as usize] - per_card[c.cards[1] as usize] + *s;
+        for (&face, (s, o)) in self.faces[t]
+            .iter()
+            .zip(same.iter_mut().zip(compatible.iter_mut()))
+        {
+            let twin = field(face, 2);
+            *s = if twin > 0 { ro[twin - 1] } else { 0.0 };
+            *o = total - cards[field(face, 0) & 63] - cards[field(face, 1) & 63] + *s;
         }
         Facing { same, compatible }
     }
@@ -361,28 +396,26 @@ impl Game {
         let tie = self.pot / 2.0 + (total[opp] - total[t]) / 2.0;
 
         // one loop, so the per-card sums fill the wait on the run's chain
-        let mut run = take(sweep.order.len() + 1);
-        let mut held = take(52 + 2 * sweep.held.len());
+        let mut run = take(sweep.steps.len() + 1);
+        let mut held = take(52 + 2 * sweep.steps.len());
         let mut so_far = 0.0f32;
         run[0] = 0.0;
         held[..52].fill(0.0);
-        let steps = sweep.order.iter().zip(&sweep.held);
-        for (k, (&i, pair)) in steps.enumerate() {
-            so_far += ro[i as usize];
+        for (k, &step) in sweep.steps.iter().enumerate() {
+            so_far += ro[field(step, 0)];
             run[k + 1] = so_far;
-            held[52 + 2 * k] = held[pair[0].0 as usize] + ro[pair[0].1 as usize];
-            held[53 + 2 * k] = held[pair[1].0 as usize] + ro[pair[1].1 as usize];
+            held[52 + 2 * k] = held[field(step, 1)] + ro[field(step, 2)];
+            held[53 + 2 * k] = held[field(step, 3)] + ro[field(step, 4)];
         }
 
         out.fill(0.0);
         for hand in &table.hands[t] {
-            let h = hand.index as usize;
-            let [ha, hb] = hand.held;
-            let weaker = run[hand.run[0] as usize] - held[ha[0] as usize] - held[hb[0] as usize];
+            let h = field(hand.run, 0);
+            let weaker = run[field(hand.run, 1)] - held[field(hand.held, 0)] - held[field(hand.held, 2)];
             // the same two cards in the other range tie with us, and taking
             // out both cards removes them twice
-            let at_most =
-                run[hand.run[1] as usize] - held[ha[1] as usize] - held[hb[1] as usize] + facing.same[h];
+            let at_most = run[field(hand.run, 2)] - held[field(hand.held, 1)] - held[field(hand.held, 3)]
+                + facing.same[h];
             out[h] = (win - tie) * weaker + ((tie - lose) * at_most + lose * facing.compatible[h]);
         }
     }

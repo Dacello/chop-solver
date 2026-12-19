@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Range shorthand: `22+`, `A2s+`, `TT-77` and `KTo-K8o`.
+
 ## 0.2.0 (2026-12-18)
 
 - About 2.7x faster on deep-stacked turn spots.

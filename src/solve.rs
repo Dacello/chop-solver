@@ -16,13 +16,6 @@ use std::time::Instant;
 /// Opponent reach in total and per card.
 type Sums = (f32, [f32; 52]);
 
-/// For each of a player's combos, the opponent reach on the same two cards
-/// and the opponent reach that shares no card with it.
-struct Facing {
-    same: Buf,
-    compatible: Buf,
-}
-
 // DCFR (Brown and Sandholm 2019): alpha 1.5, beta 0, gamma 2
 const ALPHA: f64 = 1.5;
 const GAMMA: f64 = 2.0;
@@ -44,11 +37,13 @@ fn field(word: u64, i: u32) -> usize {
 /// showdown sums sit in the opponent's `Sweep`.
 #[derive(Clone, Copy)]
 struct Hand {
-    /// Packed: the combo, then the positions in `Sweep::steps` of the first
-    /// opponent combo that isn't weaker and of the first that is stronger.
+    /// Packed: the combo, the positions in `Sweep::steps` of the first
+    /// opponent combo that isn't weaker and of the first that is stronger,
+    /// then its two cards.
     run: u64,
     /// Packed: the same two positions in the running sums of its first
-    /// card, then of its second.
+    /// card, then of its second, then one more than the combo's twin, or
+    /// zero without one.
     held: u64,
 }
 
@@ -60,6 +55,8 @@ struct Sweep {
     /// to 51 are each card's empty sum. A card's combos come weakest first,
     /// and the cards are interleaved.
     steps: Vec<u64>,
+    /// Each card's last sum.
+    last: [u16; 52],
 }
 
 /// Per board: each player's live combos, their order by strength, and which
@@ -273,6 +270,7 @@ impl Game {
             let pairs: &[[[u16; 2]; 2]] = held.as_chunks().0;
             let steps = sorted[p].iter().zip(pairs);
             Sweep {
+                last: std::array::from_fn(|card| last[card]),
                 steps: steps
                     .map(|(e, [a, b])| pack([e.1 as u16, a[0], a[1], b[0], b[1]]))
                     .collect(),
@@ -289,9 +287,11 @@ impl Game {
                         let at = |s: i32| list[list.partition_point(|e| e.0 < s)].1;
                         [at(strength), at(strength + 1)]
                     });
+                    let [a, b] = self.combos[p][i].cards.map(u16::from);
+                    let twin = (self.twin[p][i] + 1) as u16;
                     let hand = Hand {
-                        run: pack([i as u16, below(strength), below(strength + 1)]),
-                        held: pack([held[0][0], held[0][1], held[1][0], held[1][1]]),
+                        run: pack([i as u16, below(strength), below(strength + 1), a, b]),
+                        held: pack([held[0][0], held[0][1], held[1][0], held[1][1], twin]),
                     };
                     (i, hand)
                 })
@@ -332,72 +332,75 @@ impl Game {
             + if same >= 0 { reach[same as usize] } else { 0.0 }
     }
 
-    /// What each of player `t`'s combos faces of the opponent's reach `ro`.
-    fn facing(&self, t: usize, ro: &[f32]) -> Facing {
+    /// For each of player `t`'s combos, the opponent reach `ro` that shares
+    /// no card with it.
+    fn compatible_into(&self, t: usize, ro: &[f32], out: &mut [f32]) {
         let (total, per_card) = self.card_sums(1 - t, ro);
         let mut cards = [0.0f32; 64];
         cards[..52].copy_from_slice(&per_card);
-        let m = self.combos[t].len();
-        let (mut same, mut compatible) = (take(m), take(m));
-        for (&face, (s, o)) in self.faces[t]
-            .iter()
-            .zip(same.iter_mut().zip(compatible.iter_mut()))
-        {
+        for (&face, o) in self.faces[t].iter().zip(out.iter_mut()) {
             let twin = field(face, 2);
-            *s = if twin > 0 { ro[twin - 1] } else { 0.0 };
-            *o = total - cards[field(face, 0) & 63] - cards[field(face, 1) & 63] + *s;
-        }
-        Facing { same, compatible }
-    }
-
-    /// Player `t`'s values at a fold or showdown. `facing` is `facing` of `ro`.
-    fn terminal(&self, node: &Node, t: usize, ro: &[f32], facing: &Facing, out: &mut [f32]) {
-        match node {
-            Node::Fold { folder, total, board } => self.fold(*folder, *total, *board, t, facing, out),
-            Node::Showdown { total, board } => self.showdown(*total, *board, t, ro, facing, out),
-            _ => unreachable!("not a terminal"),
+            let same = if twin > 0 { ro[twin - 1] } else { 0.0 };
+            *o = total - cards[field(face, 0) & 63] - cards[field(face, 1) & 63] + same;
         }
     }
 
-    fn fold(&self, folder: usize, total: [f32; 2], board: usize, t: usize, facing: &Facing, out: &mut [f32]) {
-        let table = self.tables[board].as_ref().expect("fold board");
-        let pay = if folder == t {
-            -total[t]
-        } else {
-            self.pot + total[1 - t]
+    /// Player `t`'s values at every fold and showdown among `nodes`, which
+    /// the opponent reaches with `ro`. `out` has a row of combos per node;
+    /// the rows of other nodes are left as they are.
+    fn terminals(&self, nodes: &[Node], t: usize, ro: &[f32], out: &mut [f32]) {
+        let m = self.combos[t].len();
+        // a showdown works out the compatible reach on its way, so the
+        // folds beside it take theirs from it
+        let mut compatible = take(m);
+        let first = nodes.iter().position(|n| matches!(n, Node::Showdown { .. }));
+        match first {
+            Some(k) => self.showdown(&nodes[k], t, ro, &mut compatible, &mut out[k * m..(k + 1) * m]),
+            None if nodes.iter().any(Node::is_terminal) => self.compatible_into(t, ro, &mut compatible),
+            None => return,
+        }
+        for (k, node) in nodes.iter().enumerate() {
+            let row = &mut out[k * m..(k + 1) * m];
+            match node {
+                Node::Fold { folder, total, board } => {
+                    let blocked = &self.tables[*board].as_ref().expect("fold board").blocked[t];
+                    let pay = if *folder == t {
+                        -total[t]
+                    } else {
+                        self.pot + total[1 - t]
+                    };
+                    for ((o, &blocked), &compatible) in row.iter_mut().zip(blocked).zip(compatible.iter()) {
+                        *o = if blocked { 0.0 } else { pay * compatible };
+                    }
+                }
+                Node::Showdown { .. } if Some(k) != first => self.showdown(node, t, ro, &mut take(m), row),
+                _ => {}
+            }
+        }
+    }
+
+    /// Values at a showdown, and in `compatible` the opponent reach that
+    /// shares no card with each combo (zero for a combo the board blocks).
+    /// Running sums of the opponent's reach up the strength order, in all
+    /// and per card, give each combo the reach that is weaker and the reach
+    /// that is weaker or equal, net of card removal; the rest of the
+    /// compatible reach is stronger. The sums run over the combos the board
+    /// doesn't block, so `ro` must be zero for the others.
+    fn showdown(&self, node: &Node, t: usize, ro: &[f32], compatible: &mut [f32], out: &mut [f32]) {
+        let Node::Showdown { total, board } = node else {
+            unreachable!("not a showdown")
         };
-        for ((o, &blocked), &compatible) in out
-            .iter_mut()
-            .zip(&table.blocked[t])
-            .zip(facing.compatible.iter())
-        {
-            *o = if blocked { 0.0 } else { pay * compatible };
-        }
-    }
-
-    /// Values at a showdown. Running sums of the opponent's reach up the
-    /// strength order, in all and per card, give each combo the reach that is
-    /// weaker and the reach that is weaker or equal, net of card removal; the
-    /// rest of the compatible reach is stronger.
-    fn showdown(
-        &self,
-        total: [f32; 2],
-        board: usize,
-        t: usize,
-        ro: &[f32],
-        facing: &Facing,
-        out: &mut [f32],
-    ) {
         let opp = 1 - t;
-        let table = self.tables[board].as_ref().expect("showdown board");
+        let table = self.tables[*board].as_ref().expect("showdown board");
         let sweep = &table.sweep[opp];
         let win = self.pot + total[opp];
         let lose = -total[t];
         let tie = self.pot / 2.0 + (total[opp] - total[t]) / 2.0;
 
         // one loop, so the per-card sums fill the wait on the run's chain
-        let mut run = take(sweep.steps.len() + 1);
-        let mut held = take(52 + 2 * sweep.steps.len());
+        let n = sweep.steps.len();
+        let mut run = take(n + 1);
+        let mut held = take(52 + 2 * n);
         let mut so_far = 0.0f32;
         run[0] = 0.0;
         held[..52].fill(0.0);
@@ -407,16 +410,25 @@ impl Game {
             held[52 + 2 * k] = held[field(step, 1)] + ro[field(step, 2)];
             held[53 + 2 * k] = held[field(step, 3)] + ro[field(step, 4)];
         }
+        let mut all = [0.0f32; 64];
+        for (sum, &last) in all.iter_mut().zip(&sweep.last) {
+            *sum = held[last as usize];
+        }
 
         out.fill(0.0);
+        compatible.fill(0.0);
         for hand in &table.hands[t] {
             let h = field(hand.run, 0);
             let weaker = run[field(hand.run, 1)] - held[field(hand.held, 0)] - held[field(hand.held, 2)];
             // the same two cards in the other range tie with us, and taking
             // out both cards removes them twice
-            let at_most = run[field(hand.run, 2)] - held[field(hand.held, 1)] - held[field(hand.held, 3)]
-                + facing.same[h];
-            out[h] = (win - tie) * weaker + ((tie - lose) * at_most + lose * facing.compatible[h]);
+            let twin = field(hand.held, 4);
+            let same = if twin > 0 { ro[twin - 1] } else { 0.0 };
+            let at_most =
+                run[field(hand.run, 2)] - held[field(hand.held, 1)] - held[field(hand.held, 3)] + same;
+            let free = so_far - all[field(hand.run, 3) & 63] - all[field(hand.run, 4) & 63] + same;
+            compatible[h] = free;
+            out[h] = (win - tie) * weaker + ((tie - lose) * at_most + lose * free);
         }
     }
 
@@ -555,10 +567,7 @@ fn train(
 ) {
     match node {
         Node::Fold { .. } | Node::Showdown { .. } if !live => out.fill(0.0),
-        Node::Fold { .. } | Node::Showdown { .. } => {
-            let facing = g.facing(t, ro);
-            g.terminal(node, t, ro, &facing, out);
-        }
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
         Node::Chance { deals, children } => {
             let subs: Vec<Buf> = children
                 .par_iter_mut()
@@ -615,15 +624,22 @@ fn train(
                 regret_match(regret, a, m, &mut s);
                 let mut cf = take(a * m);
                 let mut reach = take(m);
-                let facing = (live && children.iter().any(Node::is_terminal)).then(|| g.facing(t, ro));
+                if live {
+                    g.terminals(children, t, ro, &mut cf);
+                }
                 for (k, child) in children.iter_mut().enumerate() {
-                    let slot = &mut cf[k * m..(k + 1) * m];
-                    match &facing {
-                        Some(facing) if child.is_terminal() => g.terminal(child, t, ro, facing, slot),
-                        _ => {
-                            scale_into(rt, &s, k, &mut reach);
-                            train(g, child, t, &reach, ro, live, slot, iteration);
-                        }
+                    if !(live && child.is_terminal()) {
+                        scale_into(rt, &s, k, &mut reach);
+                        train(
+                            g,
+                            child,
+                            t,
+                            &reach,
+                            ro,
+                            live,
+                            &mut cf[k * m..(k + 1) * m],
+                            iteration,
+                        );
                     }
                 }
                 out[..m].fill(0.0);
@@ -689,10 +705,7 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
         return;
     }
     match node {
-        Node::Fold { .. } | Node::Showdown { .. } => {
-            let facing = g.facing(t, ro);
-            g.terminal(node, t, ro, &facing, out);
-        }
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
         Node::Chance { deals, children } => {
             // a mirror runs the dealt card's subtree with the suits swapped
             // going in and coming out
@@ -760,19 +773,22 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                 average(sum, a, m)
             };
             let n = out.len();
-            let mut sub = vec![0.0; n];
+            let mut sub = take(n);
             if p == t {
                 out.fill(if mode == Mode::Best {
                     f32::NEG_INFINITY
                 } else {
                     0.0
                 });
-                let facing = children.iter().any(Node::is_terminal).then(|| g.facing(t, ro));
+                let mut ends = take(a * n);
+                g.terminals(children, t, ro, &mut ends);
                 for (k, child) in children.iter().enumerate() {
-                    match &facing {
-                        Some(facing) if child.is_terminal() => g.terminal(child, t, ro, facing, &mut sub),
-                        _ => value(g, child, mode, t, ro, &mut sub),
-                    }
+                    let sub = if child.is_terminal() {
+                        &ends[k * n..(k + 1) * n]
+                    } else {
+                        value(g, child, mode, t, ro, &mut sub);
+                        &sub[..]
+                    };
                     for h in 0..n {
                         out[h] = match mode {
                             Mode::Best => out[h].max(sub[h]),

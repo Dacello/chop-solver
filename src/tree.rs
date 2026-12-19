@@ -53,6 +53,12 @@ pub enum Node {
     },
 }
 
+impl Node {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Node::Fold { .. } | Node::Showdown { .. })
+    }
+}
+
 #[derive(Clone)]
 struct State {
     river: bool,

@@ -28,6 +28,15 @@ pub struct Action {
 /// the river card dealt in the tree.
 pub const NO_CARD: usize = 52;
 
+/// A river card dealt in the tree, standing for itself and for every card
+/// that plays the same once two suits are swapped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deal {
+    pub card: Card,
+    /// The cards it stands for, each with the index of its suit swap.
+    pub mirrors: Vec<(Card, usize)>,
+}
+
 pub enum Node {
     Decision {
         player: usize,
@@ -38,7 +47,7 @@ pub enum Node {
         sum: Vec<f32>,
     },
     Chance {
-        cards: Vec<Card>,
+        deals: Vec<Deal>,
         children: Vec<Node>,
     },
     Fold {
@@ -71,8 +80,10 @@ struct State {
 
 pub struct Builder<'a> {
     spot: &'a Spot,
-    board: Vec<Card>,
+    river: bool,
     combos: [usize; 2],
+    /// River cards a turn spot deals.
+    deals: Vec<Deal>,
     pub nodes: usize,
     /// Regret and strategy-sum entries allocated so far.
     cells: usize,
@@ -88,11 +99,14 @@ const MAX_NODES: usize = 500_000;
 const SAME: f32 = 1e-3;
 
 impl<'a> Builder<'a> {
-    pub fn new(spot: &'a Spot, board: Vec<Card>, combos: [usize; 2]) -> Self {
+    /// `river` says whether the spot starts on the river; `deals` are the
+    /// river cards a turn spot deals.
+    pub fn new(spot: &'a Spot, river: bool, combos: [usize; 2], deals: Vec<Deal>) -> Self {
         Builder {
             spot,
-            board,
+            river,
             combos,
+            deals,
             nodes: 0,
             cells: 0,
             // regrets and strategy sums are two f32 per cell
@@ -102,9 +116,8 @@ impl<'a> Builder<'a> {
     }
 
     pub fn build(&mut self) -> Node {
-        let river = self.board.len() == 5;
         self.decision(State {
-            river,
+            river: self.river,
             board: NO_CARD,
             street: [0.0; 2],
             total: [0.0; 2],
@@ -256,11 +269,12 @@ impl<'a> Builder<'a> {
                 board: s.board,
             };
         }
-        let cards: Vec<Card> = (0..52).filter(|c| !self.board.contains(c)).collect();
+        let deals = self.deals.clone();
         let all_in = self.behind(&s, 0) <= SAME || self.behind(&s, 1) <= SAME;
-        let children = cards
+        let children = deals
             .iter()
-            .map(|&c| {
+            .map(|deal| {
+                let c = deal.card;
                 if all_in {
                     self.nodes += 1;
                     Node::Showdown {
@@ -279,7 +293,7 @@ impl<'a> Builder<'a> {
                 }
             })
             .collect();
-        Node::Chance { cards, children }
+        Node::Chance { deals, children }
     }
 }
 
@@ -297,8 +311,7 @@ mod tests {
     }
 
     fn root_actions(s: &Spot) -> Vec<Action> {
-        let board = crate::cards::parse_board(&s.board).unwrap();
-        match Builder::new(s, board, [1, 1]).build() {
+        match Builder::new(s, true, [1, 1], Vec::new()).build() {
             Node::Decision { actions, .. } => actions,
             _ => unreachable!(),
         }
@@ -330,8 +343,7 @@ mod tests {
         s.raise_cap = 1;
         s.river.bet = vec![50.0];
         s.river.allin = false;
-        let board = crate::cards::parse_board(&s.board).unwrap();
-        let root = Builder::new(&s, board, [1, 1]).build();
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
         // check, bet 5, raise to 5 + 3 * 20 = 65, then only fold or call
         let Node::Decision { children, .. } = root else {
             unreachable!()

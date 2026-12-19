@@ -41,6 +41,9 @@ and `stack` is what each player has behind at the start of the street.
   `max_iterations`, or after `max_seconds`; `stopped` in the output says
   which. A tree whose regrets would need more than `max_memory_mb`
   (default 1024) is refused before solving, as is malformed input.
+- On a turn board where two suits can be swapped without changing the
+  board or either range, river cards that differ only by that swap share
+  one subtree. `"isomorphism": false` turns this off.
 - Each entry in `lines` names a decision by the actions that lead to it.
   The output gives, for every combo there, its reach, the average strategy
   and each action's EV.

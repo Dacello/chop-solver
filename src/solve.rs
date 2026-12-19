@@ -8,7 +8,7 @@ use crate::cards::{card_name, Card};
 use crate::eval::evaluate;
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
-use crate::tree::{Action, Builder, Kind, Node, NO_CARD};
+use crate::tree::{Action, Builder, Deal, Kind, Node, NO_CARD};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
@@ -66,8 +66,35 @@ pub struct Game {
     /// Each player's (combo, card) pairs for `card_sums`, two for each combo:
     /// every card's first combo, then every card's second, and so on.
     held: [Vec<[(u16, u8); 2]>; 2],
+    /// Suit swaps that leave the board and both ranges as they are: for each
+    /// player's combo, the combo it becomes.
+    swaps: Vec<[Vec<u16>; 2]>,
+    /// River cards a turn spot deals.
+    river: Vec<Deal>,
     /// Cards a chance node can deal to one pair of hands.
     deals: f32,
+}
+
+/// `card` with suits `x` and `y` swapped.
+fn swap_suits(card: Card, x: u8, y: u8) -> Card {
+    match card & 3 {
+        s if s == x => card - x + y,
+        s if s == y => card - y + x,
+        _ => card,
+    }
+}
+
+/// Where a swap of suits `x` and `y` sends each combo, if it leaves the
+/// range as it is.
+fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
+    let to = |c: &Combo| {
+        let [a, b] = c.cards.map(|card| swap_suits(card, x, y));
+        combos
+            .iter()
+            .position(|o| o.holds(a) && o.holds(b) && o.weight == c.weight)
+            .map(|i| i as u16)
+    };
+    combos.iter().map(to).collect()
 }
 
 /// The (combo, card) pairs of `combos`, a card's combos in order but the
@@ -113,11 +140,42 @@ impl Game {
                 .collect()
         });
         let held = [interleave(&combos[0]), interleave(&combos[1])];
+        // each suit plays as the lowest suit it can be swapped with
+        let mut swaps = Vec::new();
+        let mut plays_as = [(0u8, 0usize); 4];
+        for y in 0..4u8 {
+            plays_as[y as usize] = (y, 0);
+            for x in 0..y {
+                let kept = board.iter().all(|&b| board.contains(&swap_suits(b, x, y)));
+                let both = (swapped(&combos[0], x, y), swapped(&combos[1], x, y));
+                if let (true, true, (Some(oop), Some(ip))) = (spot.isomorphism, kept, both) {
+                    plays_as[y as usize] = (x, swaps.len());
+                    swaps.push([oop, ip]);
+                    break;
+                }
+            }
+        }
+        let mut river: Vec<Deal> = Vec::new();
+        if board.len() == 4 {
+            for card in (0..52).filter(|c| !board.contains(c)) {
+                let (suit, swap) = plays_as[card as usize & 3];
+                let shown = card - (card & 3) + suit;
+                match river.iter_mut().find(|d| d.card == shown && shown != card) {
+                    Some(deal) => deal.mirrors.push((card, swap)),
+                    None => river.push(Deal {
+                        card,
+                        mirrors: Vec::new(),
+                    }),
+                }
+            }
+        }
         let mut game = Game {
             pot: spot.pot,
             combos,
             twin,
             held,
+            swaps,
+            river,
             tables: (0..53).map(|_| None).collect(),
             deals: 0.0,
         };
@@ -468,11 +526,12 @@ fn train(
             let facing = g.facing(t, ro);
             g.terminal(node, t, ro, &facing, out);
         }
-        Node::Chance { cards, children } => {
+        Node::Chance { deals, children } => {
             let subs: Vec<Buf> = children
                 .par_iter_mut()
-                .zip(cards.par_iter())
-                .map(|(child, &c)| {
+                .zip(deals.par_iter())
+                .map(|(child, deal)| {
+                    let c = deal.card;
                     let mut sub = take(rt.len());
                     let mut rt2 = take(rt.len());
                     g.without_into(t, rt, c, &mut rt2);
@@ -486,7 +545,27 @@ fn train(
                     sub
                 })
                 .collect();
-            deal_average(g, t, cards, &subs, out);
+            // a mirror's values are the dealt card's with the suits swapped,
+            // which takes the reach into it to be the same under the swap
+            out.fill(0.0);
+            for (sub, deal) in subs.iter().zip(deals) {
+                let held = g.combos[t].iter().map(|c| c.holds(deal.card));
+                for ((o, x), held) in out.iter_mut().zip(sub.iter()).zip(held) {
+                    if !held {
+                        *o += x;
+                    }
+                }
+                for &(_, swap) in &deal.mirrors {
+                    for (o, &to) in out.iter_mut().zip(&g.swaps[swap][t]) {
+                        if !g.combos[t][to as usize].holds(deal.card) {
+                            *o += sub[to as usize];
+                        }
+                    }
+                }
+            }
+            for o in out.iter_mut() {
+                *o /= g.deals;
+            }
         }
         Node::Decision {
             player,
@@ -561,20 +640,6 @@ fn train(
     }
 }
 
-fn deal_average(g: &Game, t: usize, cards: &[Card], subs: &[Buf], out: &mut [f32]) {
-    out.fill(0.0);
-    for (sub, &c) in subs.iter().zip(cards) {
-        for (h, x) in sub.iter().enumerate() {
-            if !g.combos[t][h].holds(c) {
-                out[h] += x;
-            }
-        }
-    }
-    for o in out.iter_mut() {
-        *o /= g.deals;
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     /// `t` plays its best response.
@@ -595,19 +660,57 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
             let facing = g.facing(t, ro);
             g.terminal(node, t, ro, &facing, out);
         }
-        Node::Chance { cards, children } => {
-            let subs: Vec<Buf> = children
+        Node::Chance { deals, children } => {
+            // a mirror runs the dealt card's subtree with the suits swapped
+            // going in and coming out
+            let runs: Vec<(usize, Card, Option<usize>)> = deals
+                .iter()
+                .enumerate()
+                .flat_map(|(i, deal)| {
+                    let mirrors = deal
+                        .mirrors
+                        .iter()
+                        .map(move |&(card, swap)| (i, card, Some(swap)));
+                    std::iter::once((i, deal.card, None)).chain(mirrors)
+                })
+                .collect();
+            let subs: Vec<Buf> = runs
                 .par_iter()
-                .zip(cards.par_iter())
-                .map(|(child, &c)| {
+                .map(|&(i, _, swap)| {
                     let mut sub = take(out.len());
                     let mut ro2 = take(ro.len());
-                    g.without_into(1 - t, ro, c, &mut ro2);
-                    value(g, child, mode, t, &ro2, &mut sub);
+                    match swap {
+                        None => {
+                            g.without_into(1 - t, ro, deals[i].card, &mut ro2);
+                            value(g, &children[i], mode, t, &ro2, &mut sub);
+                        }
+                        Some(swap) => {
+                            let mut swapped = take(ro.len());
+                            for (s, &to) in swapped.iter_mut().zip(&g.swaps[swap][1 - t]) {
+                                *s = ro[to as usize];
+                            }
+                            g.without_into(1 - t, &swapped, deals[i].card, &mut ro2);
+                            let mut back = take(out.len());
+                            value(g, &children[i], mode, t, &ro2, &mut back);
+                            for (s, &to) in sub.iter_mut().zip(&g.swaps[swap][t]) {
+                                *s = back[to as usize];
+                            }
+                        }
+                    }
                     sub
                 })
                 .collect();
-            deal_average(g, t, cards, &subs, out);
+            out.fill(0.0);
+            for (sub, &(_, card, _)) in subs.iter().zip(&runs) {
+                for (h, x) in sub.iter().enumerate() {
+                    if !g.combos[t][h].holds(card) {
+                        out[h] += x;
+                    }
+                }
+            }
+            for o in out.iter_mut() {
+                *o /= g.deals;
+            }
         }
         Node::Decision {
             player,
@@ -842,7 +945,8 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         return Err("a turn spot needs a turn menu".into());
     }
     let game = Game::new(spot, &board)?;
-    let mut builder = Builder::new(spot, board, [game.combos[0].len(), game.combos[1].len()]);
+    let sizes = [game.combos[0].len(), game.combos[1].len()];
+    let mut builder = Builder::new(spot, board.len() == 5, sizes, game.river.clone());
     let mut root = builder.build();
     if builder.over_budget {
         return Err(format!(

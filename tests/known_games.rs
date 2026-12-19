@@ -71,6 +71,72 @@ fn converges_on_a_turn_spot() {
     }
 }
 
+/// River cards that differ by a swap of suits share a subtree, and the
+/// solution is the unreduced one.
+#[test]
+fn isomorphic_river_cards_share_a_subtree() {
+    let solved = |board: &str, isomorphism: bool| {
+        let s = spot(&format!(
+            r#"{{"board": "{board}", "oop_range": "AQ,KQs,99,44,JTs,65s,A5s",
+                "ip_range": "QJs,TT,88,AJs,KTs,76s",
+                "pot": 10, "stack": 30,
+                "turn": {{"bet": [33, 66, 125], "raise": [300]}},
+                "river": {{"bet": [66], "raise": [300]}},
+                "target_exploitability": 0.05, "max_iterations": 4000, "threads": 2,
+                "isomorphism": {isomorphism}, "lines": [[]]}}"#
+        ));
+        solve(&s).unwrap()
+    };
+    // clubs and diamonds swap; then clubs, diamonds and hearts all do
+    for board in ["Qs 9s 4h 2h", "Qs 9s 4s 2s"] {
+        let (whole, shared) = (solved(board, false), solved(board, true));
+        assert!(shared.tree_nodes < whole.tree_nodes, "{board}");
+        assert!(
+            shared.exploitability_pct <= 0.05,
+            "{board}: {}",
+            shared.exploitability_pct
+        );
+        let pairs = whole.nodes[0].combos.iter().zip(&shared.nodes[0].combos);
+        let mut worst = 0.0f32;
+        for (a, b) in pairs {
+            assert_eq!(a.cards, b.cards);
+            for (x, y) in a.strategy.iter().zip(&b.strategy) {
+                worst = worst.max((x - y).abs());
+            }
+        }
+        assert!(worst < 0.05, "{board}: strategies differ by {worst}");
+    }
+}
+
+/// A board with four suits and no pair leaves nothing to swap.
+#[test]
+fn a_rainbow_board_shares_nothing() {
+    let nodes = |isomorphism: bool| {
+        let s = spot(&format!(
+            r#"{{"board": "Qs 9h 4d 2c", "oop_range": "AQ,99", "ip_range": "QJs,TT",
+                "pot": 10, "stack": 30, "turn": {{"bet": [66]}}, "river": {{"bet": [66]}},
+                "target_exploitability": 1, "max_iterations": 10,
+                "isomorphism": {isomorphism}}}"#
+        ));
+        solve(&s).unwrap().tree_nodes
+    };
+    assert_eq!(nodes(true), nodes(false));
+}
+
+/// A range that weighs suits differently keeps them apart.
+#[test]
+fn uneven_ranges_share_nothing() {
+    let nodes = |oop: &str| {
+        let s = spot(&format!(
+            r#"{{"board": "Qs 9s 4s 2s", "oop_range": "{oop}", "ip_range": "QJs,TT",
+                "pot": 10, "stack": 30, "turn": {{"bet": [66]}}, "river": {{"bet": [66]}},
+                "target_exploitability": 1, "max_iterations": 10}}"#
+        ));
+        solve(&s).unwrap().tree_nodes
+    };
+    assert!(nodes("AQ,99") < nodes("AQ,99,AhKh:0.5,AdKd:0.4,AcKc:0.3"));
+}
+
 #[test]
 fn rejects_bad_spots() {
     let base = r#""oop_range": "AA", "ip_range": "KK", "pot": 10, "stack": 50,

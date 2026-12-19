@@ -144,7 +144,7 @@ A bet menu:
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
 | `raise` | Raise sizes as percents of the pot after calling. |
-| `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. |
+| `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
 | `allin` | Whether an all-in is always offered. Default `true`. |
 
 Input that is malformed or would build an unreasonable tree is refused

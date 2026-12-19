@@ -199,9 +199,13 @@ impl<'a> Builder<'a> {
                 for pct in &menu.raise {
                     push(&mut out, Kind::Raise, facing + pct / 100.0 * after_call);
                 }
+                let threshold = self.spot.allin_threshold * behind;
                 for to in &menu.raise_chips {
-                    if *to > s.street[o] + SAME {
-                        push(&mut out, Kind::Raise, to - s.street[p]);
+                    let add = to - s.street[p];
+                    let all_in = add >= behind - SAME || add >= threshold;
+                    // a raise must add at least the bet or raise it answers
+                    if to - s.street[o] >= facing - SAME || all_in {
+                        push(&mut out, Kind::Raise, add);
                     }
                 }
                 if menu.allin {
@@ -395,5 +399,37 @@ mod tests {
             actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
             vec![0.0, 5.0, 65.0, 15.0]
         );
+    }
+
+    #[test]
+    fn raise_chips_below_a_min_raise_are_dropped_unless_all_in() {
+        let mut s = spot(100.0);
+        s.river.bet = vec![150.0];
+        s.river.raise = Vec::new();
+        s.river.raise_chips = vec![19.8, 30.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        // facing a bet of 15, a raise to 19.8 adds less than 15
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 15.0, 30.0]
+        );
+        // with 20 behind, 19.8 is an all-in and stays
+        s.stack = 20.0;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(actions[2].kind, Kind::AllIn);
+        assert_eq!(actions[2].amount, 20.0);
     }
 }

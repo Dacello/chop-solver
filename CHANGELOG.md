@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-18)
 
 - `raise_chips` in a bet menu adds raises to exact amounts in chips.
 - Range shorthand: `22+`, `A2s+`, and spans such as `TT-77`, `KTo-K8o`,

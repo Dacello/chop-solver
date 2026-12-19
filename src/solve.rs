@@ -241,27 +241,67 @@ impl Game {
 
     /// Zeroes the reach of combos that hold `card`.
     fn without(&self, p: usize, reach: &[f32], card: Card) -> Vec<f32> {
-        self.combos[p]
-            .iter()
-            .zip(reach)
-            .map(|(c, &r)| if c.holds(card) { 0.0 } else { r })
-            .collect()
+        let mut out = vec![0.0; reach.len()];
+        self.without_into(p, reach, card, &mut out);
+        out
+    }
+
+    /// `without` into `out`. Returns whether any reach is left above zero.
+    fn without_into(&self, p: usize, reach: &[f32], card: Card, out: &mut [f32]) -> bool {
+        let mut live = false;
+        for ((o, c), &r) in out.iter_mut().zip(&self.combos[p]).zip(reach) {
+            *o = if c.holds(card) { 0.0 } else { r };
+            live |= *o != 0.0;
+        }
+        live
     }
 }
 
-fn regret_match(regret: &[f32], actions: usize, combos: usize) -> Vec<f32> {
-    let mut s = vec![0.0; regret.len()];
-    for h in 0..combos {
-        let total: f32 = (0..actions).map(|k| regret[k * combos + h].max(0.0)).sum();
-        for k in 0..actions {
-            s[k * combos + h] = if total > 0.0 {
-                regret[k * combos + h].max(0.0) / total
-            } else {
-                1.0 / actions as f32
-            };
+/// Writes the current strategy, from positive regrets, into `s`. Works an
+/// action at a time so the loops vectorize.
+fn regret_match(regret: &[f32], actions: usize, combos: usize, s: &mut [f32]) {
+    let mut total = take(combos);
+    for k in 0..actions {
+        let row = &regret[k * combos..(k + 1) * combos];
+        for (t, r) in total.iter_mut().zip(row) {
+            *t += r.max(0.0);
         }
     }
-    s
+    let uniform = 1.0 / actions as f32;
+    for k in 0..actions {
+        let row = &regret[k * combos..(k + 1) * combos];
+        let out = &mut s[k * combos..(k + 1) * combos];
+        for ((o, r), &t) in out.iter_mut().zip(row).zip(total.iter()) {
+            *o = if t > 0.0 { r.max(0.0) / t } else { uniform };
+        }
+    }
+    give(total);
+}
+
+thread_local! {
+    /// Spare buffers, so training doesn't allocate at every node.
+    static POOL: std::cell::RefCell<Vec<Vec<f32>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A zeroed buffer of length `n` from this thread's pool.
+fn take(n: usize) -> Vec<f32> {
+    let mut v = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+    v.clear();
+    v.resize(n, 0.0);
+    v
+}
+
+/// Buffers a thread keeps; more are dropped. Rayon hands buffers between
+/// threads, so an uncapped pool grows on whichever thread collects them.
+const POOL_CAP: usize = 16;
+
+fn give(v: Vec<f32>) {
+    POOL.with(|p| {
+        let mut pool = p.borrow_mut();
+        if pool.len() < POOL_CAP {
+            pool.push(v);
+        }
+    });
 }
 
 fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
@@ -280,37 +320,62 @@ fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
 }
 
 fn scaled(reach: &[f32], strategy: &[f32], k: usize) -> Vec<f32> {
-    let m = reach.len();
-    reach
-        .iter()
-        .enumerate()
-        .map(|(h, r)| r * strategy[k * m + h])
-        .collect()
+    let mut out = vec![0.0; reach.len()];
+    scale_into(reach, strategy, k, &mut out);
+    out
 }
 
-/// One DCFR pass that updates player `t`. `out` gets `t`'s counterfactual values.
-fn train(g: &Game, node: &mut Node, t: usize, rt: &[f32], ro: &[f32], out: &mut [f32], iteration: u32) {
+/// `reach` times action `k`'s probability. Returns whether any is above zero.
+fn scale_into(reach: &[f32], strategy: &[f32], k: usize, out: &mut [f32]) -> bool {
+    let m = reach.len();
+    let mut live = false;
+    for (h, (o, r)) in out.iter_mut().zip(reach).enumerate() {
+        *o = r * strategy[k * m + h];
+        live |= *o != 0.0;
+    }
+    live
+}
+
+/// One DCFR pass that updates player `t`. `out` gets `t`'s counterfactual
+/// values. `live` is false when no opponent combo reaches the node: every
+/// value below is zero then, so folds and showdowns aren't evaluated, but
+/// regrets are still discounted and the average strategy still accumulates.
+#[allow(clippy::too_many_arguments)]
+fn train(
+    g: &Game,
+    node: &mut Node,
+    t: usize,
+    rt: &[f32],
+    ro: &[f32],
+    live: bool,
+    out: &mut [f32],
+    iteration: u32,
+) {
     match node {
+        Node::Fold { .. } | Node::Showdown { .. } if !live => out.fill(0.0),
         Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
         Node::Chance { cards, children } => {
             let subs: Vec<Vec<f32>> = children
                 .par_iter_mut()
                 .zip(cards.par_iter())
                 .map(|(child, &c)| {
-                    let mut sub = vec![0.0; rt.len()];
-                    train(
-                        g,
-                        child,
-                        t,
-                        &g.without(t, rt, c),
-                        &g.without(1 - t, ro, c),
-                        &mut sub,
-                        iteration,
-                    );
+                    let mut sub = take(rt.len());
+                    let mut rt2 = take(rt.len());
+                    g.without_into(t, rt, c, &mut rt2);
+                    if live {
+                        let mut ro2 = take(ro.len());
+                        let child_live = g.without_into(1 - t, ro, c, &mut ro2);
+                        train(g, child, t, &rt2, &ro2, child_live, &mut sub, iteration);
+                        give(ro2);
+                    } else {
+                        train(g, child, t, &rt2, ro, false, &mut sub, iteration);
+                    }
+                    give(rt2);
                     sub
                 })
                 .collect();
             deal_average(g, t, cards, &subs, out);
+            subs.into_iter().for_each(give);
         }
         Node::Decision {
             player,
@@ -322,44 +387,70 @@ fn train(g: &Game, node: &mut Node, t: usize, rt: &[f32], ro: &[f32], out: &mut 
             let p = *player;
             let a = children.len();
             let m = g.combos[p].len();
-            let s = regret_match(regret, a, m);
             if p == t {
-                let mut cf = vec![0.0; a * m];
-                let sums = children
-                    .iter()
-                    .any(Node::is_terminal)
-                    .then(|| g.card_sums(1 - t, ro));
+                let mut s = take(a * m);
+                regret_match(regret, a, m, &mut s);
+                let mut cf = take(a * m);
+                let mut reach = take(m);
+                let sums = (live && children.iter().any(Node::is_terminal)).then(|| g.card_sums(1 - t, ro));
                 for (k, child) in children.iter_mut().enumerate() {
                     let slot = &mut cf[k * m..(k + 1) * m];
                     match &sums {
                         Some(sums) if child.is_terminal() => g.terminal(child, t, ro, sums, slot),
-                        _ => train(g, child, t, &scaled(rt, &s, k), ro, slot, iteration),
+                        _ => {
+                            scale_into(rt, &s, k, &mut reach);
+                            train(g, child, t, &reach, ro, live, slot, iteration);
+                        }
                     }
                 }
-                for h in 0..m {
-                    out[h] = (0..a).map(|k| s[k * m + h] * cf[k * m + h]).sum();
+                out[..m].fill(0.0);
+                for k in 0..a {
+                    let (sk, ck) = (&s[k * m..(k + 1) * m], &cf[k * m..(k + 1) * m]);
+                    for ((o, x), y) in out.iter_mut().zip(sk).zip(ck) {
+                        *o += x * y;
+                    }
                 }
                 let ta = (iteration as f64).powf(ALPHA);
                 let keep_pos = (ta / (ta + 1.0)) as f32;
                 let keep_sum = ((iteration as f64) / (iteration as f64 + 1.0)).powf(GAMMA) as f32;
+                let out = &out[..m];
                 for k in 0..a {
-                    for h in 0..m {
-                        let i = k * m + h;
-                        let r = regret[i];
-                        regret[i] = r * if r > 0.0 { keep_pos } else { 0.5 } + cf[i] - out[h];
-                        sum[i] = sum[i] * keep_sum + rt[h] * s[i];
+                    let span = k * m..(k + 1) * m;
+                    let regret = regret[span.clone()].iter_mut().zip(&cf[span.clone()]).zip(out);
+                    for ((r, c), o) in regret {
+                        *r = *r * if *r > 0.0 { keep_pos } else { 0.5 } + c - o;
+                    }
+                    let sum = sum[span.clone()].iter_mut().zip(&s[span]).zip(rt);
+                    for ((x, y), r) in sum {
+                        *x = *x * keep_sum + r * y;
                     }
                 }
+                give(s);
+                give(cf);
+                give(reach);
             } else {
                 out.fill(0.0);
-                let mut sub = vec![0.0; out.len()];
-                for (k, child) in children.iter_mut().enumerate() {
-                    let r = scaled(ro, &s, k);
-                    train(g, child, t, rt, &r, &mut sub, iteration);
-                    for (o, x) in out.iter_mut().zip(&sub) {
-                        *o += x;
+                let mut sub = take(out.len());
+                if live {
+                    let mut s = take(a * m);
+                    regret_match(regret, a, m, &mut s);
+                    let mut r = take(m);
+                    for (k, child) in children.iter_mut().enumerate() {
+                        let child_live = scale_into(ro, &s, k, &mut r);
+                        train(g, child, t, rt, &r, child_live, &mut sub, iteration);
+                        for (o, x) in out.iter_mut().zip(&sub) {
+                            *o += x;
+                        }
+                    }
+                    give(s);
+                    give(r);
+                } else {
+                    // the opponent's reach is all zero, and stays zero below
+                    for child in children.iter_mut() {
+                        train(g, child, t, rt, ro, false, &mut sub, iteration);
                     }
                 }
+                give(sub);
             }
         }
     }
@@ -661,7 +752,7 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     for it in 1..=spot.max_iterations {
         for t in 0..2 {
             let mut out = vec![0.0; roots[t].len()];
-            train(&game, &mut root, t, &roots[t], &roots[1 - t], &mut out, it);
+            train(&game, &mut root, t, &roots[t], &roots[1 - t], true, &mut out, it);
         }
         iterations = it;
         let late = spot

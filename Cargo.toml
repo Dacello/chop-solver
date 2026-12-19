@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Heads-up turn and river DCFR solver for no-limit hold'em"
 license = "MIT OR Apache-2.0"
-publish = false
+repository = "https://github.com/Dacello/chop-solver"
+readme = "README.md"
+keywords = ["poker", "solver", "cfr", "game-theory", "holdem"]
+categories = ["algorithms", "games", "command-line-utilities"]
+rust-version = "1.87"
+exclude = ["/.github", "/audit", "/bench", "/tests/bench.rs"]
 
 [dependencies]
 rayon = "1"

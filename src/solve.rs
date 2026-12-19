@@ -20,18 +20,33 @@ type Sums = (f32, [f32; 52]);
 const ALPHA: f64 = 1.5;
 const GAMMA: f64 = 2.0;
 
-/// A combo the board doesn't block, in a list ordered by strength.
+/// One of a player's combos the board doesn't block, with where its
+/// showdown sums sit in the opponent's `Sweep`.
 #[derive(Clone, Copy)]
-struct Entry {
-    strength: i32,
-    index: u32,
+struct Hand {
+    index: u16,
     cards: [u8; 2],
+    /// Positions in `Sweep::order` of the first opponent combo that isn't
+    /// weaker, and of the first that is stronger.
+    run: [u16; 2],
+    /// The same two positions in the running sums of each of its cards.
+    held: [[u16; 2]; 2],
 }
 
-/// Per board: each player's live combos ordered by strength, and which
+/// A player's live combos as the opponent at a showdown, weakest first.
+struct Sweep {
+    order: Vec<u16>,
+    /// Running sums per card: entry `i` adds the reach of combo `.1` to sum
+    /// `.0` and is sum `52 + i`. Sums 0 to 51 are each card's empty sum.
+    /// A card's combos come weakest first, and the cards are interleaved.
+    held: Vec<(u16, u16)>,
+}
+
+/// Per board: each player's live combos, their order by strength, and which
 /// combos the board blocks.
 struct Table {
-    sorted: [Vec<Entry>; 2],
+    hands: [Vec<Hand>; 2],
+    sweep: [Sweep; 2],
     blocked: [Vec<bool>; 2],
 }
 
@@ -112,14 +127,15 @@ impl Game {
     }
 
     fn table(&self, board: &[Card]) -> Table {
-        let mut sorted: [Vec<Entry>; 2] = Default::default();
-        let mut blocked: [Vec<bool>; 2] = Default::default();
-        for p in 0..2 {
-            blocked[p] = self.combos[p]
+        let blocked = [0, 1].map(|p| {
+            self.combos[p]
                 .iter()
                 .map(|c| board.iter().any(|&b| c.holds(b)))
-                .collect();
-            let mut entries: Vec<Entry> = self.combos[p]
+                .collect::<Vec<bool>>()
+        });
+        // live combos as (strength, combo), weakest first
+        let sorted = [0, 1].map(|p| {
+            let mut live: Vec<(i32, usize)> = self.combos[p]
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !blocked[p][*i])
@@ -131,17 +147,70 @@ impl Game {
                     } else {
                         0
                     };
-                    Entry {
-                        strength,
-                        index: i as u32,
-                        cards: c.cards,
+                    (strength, i)
+                })
+                .collect();
+            live.sort_by_key(|e| e.0);
+            live
+        });
+        // per card, the strengths of the combos that hold it and the index
+        // of the running sum before each
+        let mut by_card: [Vec<Vec<(i32, u16)>>; 2] = [vec![Vec::new(); 52], vec![Vec::new(); 52]];
+        let sweep = [0, 1].map(|p| {
+            let mut lists: Vec<Vec<(i32, u16)>> = vec![Vec::new(); 52];
+            for &(strength, i) in &sorted[p] {
+                for card in self.combos[p][i].cards {
+                    lists[card as usize].push((strength, i as u16));
+                }
+            }
+            let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+            let mut held = Vec::new();
+            let mut last: Vec<u16> = (0..52).collect();
+            for step in 0..longest {
+                for (card, list) in lists.iter().enumerate() {
+                    if let Some(&(strength, i)) = list.get(step) {
+                        by_card[p][card].push((strength, last[card]));
+                        held.push((last[card], i));
+                        last[card] = (51 + held.len()) as u16;
+                    }
+                }
+            }
+            for (card, list) in by_card[p].iter_mut().enumerate() {
+                list.push((i32::MAX, last[card]));
+            }
+            Sweep {
+                order: sorted[p].iter().map(|e| e.1 as u16).collect(),
+                held,
+            }
+        });
+        let hands = [0, 1].map(|p| {
+            let theirs = &sorted[1 - p];
+            let mut hands: Vec<Hand> = sorted[p]
+                .iter()
+                .map(|&(strength, i)| {
+                    let cards = self.combos[p][i].cards;
+                    let below = |s: i32| theirs.partition_point(|e| e.0 < s) as u16;
+                    let held = cards.map(|card| {
+                        let list = &by_card[1 - p][card as usize];
+                        let at = |s: i32| list[list.partition_point(|e| e.0 < s)].1;
+                        [at(strength), at(strength + 1)]
+                    });
+                    Hand {
+                        index: i as u16,
+                        cards,
+                        run: [below(strength), below(strength + 1)],
+                        held,
                     }
                 })
                 .collect();
-            entries.sort_by_key(|e| e.strength);
-            sorted[p] = entries;
+            hands.sort_by_key(|h| h.index);
+            hands
+        });
+        Table {
+            hands,
+            sweep,
+            blocked,
         }
-        Table { sorted, blocked }
     }
 
     fn weights(&self, p: usize) -> Vec<f32> {
@@ -207,62 +276,50 @@ impl Game {
         }
     }
 
-    /// Values at a showdown in one sweep up the strength order, a group of
-    /// equally strong combos at a time. Before the opponent's equal group is
-    /// added the running sums give the weaker reach, after it the reach that
-    /// is weaker or equal; the rest of the compatible reach is stronger. All
-    /// sums are net of card removal.
+    /// Values at a showdown. Running sums of the opponent's reach up the
+    /// strength order, in all and per card, give each combo the reach that is
+    /// weaker and the reach that is weaker or equal, net of card removal; the
+    /// rest of the compatible reach is stronger.
     #[allow(clippy::too_many_arguments)]
     fn showdown(&self, total: [f32; 2], board: usize, t: usize, ro: &[f32], sums: &Sums, out: &mut [f32]) {
         let opp = 1 - t;
         let table = self.tables[board].as_ref().expect("showdown board");
-        let (mine, theirs) = (&table.sorted[t], &table.sorted[opp]);
+        let sweep = &table.sweep[opp];
         let win = self.pot + total[opp];
         let lose = -total[t];
         let tie = self.pot / 2.0 + (total[opp] - total[t]) / 2.0;
         let (sum, all) = sums;
         let twin = &self.twin[t];
-        out.fill(0.0);
 
-        let (mut run, mut pc, mut j) = (0.0f32, [0.0f32; 52], 0usize);
-        let add = |o: &Entry, run: &mut f32, pc: &mut [f32; 52]| {
-            let r = ro[o.index as usize];
-            *run += r;
-            pc[o.cards[0] as usize] += r;
-            pc[o.cards[1] as usize] += r;
-        };
-        let mut start = 0;
-        while start < mine.len() {
-            let strength = mine[start].strength;
-            let end = start
-                + mine[start..]
-                    .iter()
-                    .take_while(|e| e.strength == strength)
-                    .count();
-            let group = &mine[start..end];
-            while j < theirs.len() && theirs[j].strength < strength {
-                add(&theirs[j], &mut run, &mut pc);
-                j += 1;
-            }
-            for e in group {
-                let weaker = run - pc[e.cards[0] as usize] - pc[e.cards[1] as usize];
-                out[e.index as usize] = (win - tie) * weaker;
-            }
-            while j < theirs.len() && theirs[j].strength == strength {
-                add(&theirs[j], &mut run, &mut pc);
-                j += 1;
-            }
-            for e in group {
-                let (a, b, h) = (e.cards[0] as usize, e.cards[1] as usize, e.index as usize);
-                // the same two cards in the other range tie with us, and taking
-                // out both cards removes them twice
-                let same = if twin[h] >= 0 { ro[twin[h] as usize] } else { 0.0 };
-                let at_most = run - pc[a] - pc[b] + same;
-                let compatible = sum - all[a] - all[b] + same;
-                out[h] += (tie - lose) * at_most + lose * compatible;
-            }
-            start = end;
+        let mut run = take(sweep.order.len() + 1);
+        let mut so_far = 0.0f32;
+        for (slot, &i) in run[1..].iter_mut().zip(&sweep.order) {
+            so_far += ro[i as usize];
+            *slot = so_far;
         }
+        let mut held = take(52 + sweep.held.len());
+        for (k, &(before, i)) in sweep.held.iter().enumerate() {
+            held[52 + k] = held[before as usize] + ro[i as usize];
+        }
+
+        out.fill(0.0);
+        for hand in &table.hands[t] {
+            let (a, b, h) = (
+                hand.cards[0] as usize,
+                hand.cards[1] as usize,
+                hand.index as usize,
+            );
+            let [ha, hb] = hand.held;
+            let weaker = run[hand.run[0] as usize] - held[ha[0] as usize] - held[hb[0] as usize];
+            // the same two cards in the other range tie with us, and taking
+            // out both cards removes them twice
+            let same = if twin[h] >= 0 { ro[twin[h] as usize] } else { 0.0 };
+            let at_most = run[hand.run[1] as usize] - held[ha[1] as usize] - held[hb[1] as usize] + same;
+            let compatible = sum - all[a] - all[b] + same;
+            out[h] = (win - tie) * weaker + ((tie - lose) * at_most + lose * compatible);
+        }
+        give(run);
+        give(held);
     }
 
     /// Zeroes the reach of combos that hold `card`.

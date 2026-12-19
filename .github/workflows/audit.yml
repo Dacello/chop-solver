@@ -1,0 +1,76 @@
+name: Solver audit
+
+# Solves audit/spots.json with chop-solver, GTOpen and ucsandman/postflop on
+# the same runner type, one solve at a time with 2 threads, and reports
+# speed, memory, exploitability and agreement. Runs on pushes to spike
+# branches that touch the audit.
+
+on:
+  push:
+    branches: ["spike/audit**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solver-audit
+  cancel-in-progress: true
+
+env:
+  GTOPEN_REF: 6fb283098f6c51b6f2c2f0f6585e758a401b748f
+  POSTFLOP_REF: 5fc7ee3d92b823b6c58e4f58cbee7d50d5e9e6de
+
+jobs:
+  ours:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo build --release 2>&1 | tail -3
+      - run: python3 audit/drive_ours.py target/release/chop-solver ours.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: ours, path: ours.json }
+
+  postflop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build
+        run: |
+          git init -q pf && cd pf
+          git remote add origin https://github.com/ucsandman/postflop.git
+          git fetch -q --depth 1 origin "$POSTFLOP_REF" && git checkout -q FETCH_HEAD
+          cargo build --release -p solver-cli 2>&1 | tail -3
+      - run: python3 audit/drive_postflop.py "$GITHUB_WORKSPACE/pf/target/release/solver" postflop.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: postflop, path: postflop.json }
+
+  gtopen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build
+        run: |
+          git init -q go && cd go
+          git remote add origin https://github.com/MatthewPDingle/GTOpen.git
+          git fetch -q --depth 1 origin "$GTOPEN_REF" && git checkout -q FETCH_HEAD
+          cargo build --release -p server 2>&1 | tail -3
+      - run: cd go && python3 "$GITHUB_WORKSPACE/audit/drive_gtopen.py" ./target/release/gto-server "$GITHUB_WORKSPACE/gtopen.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: gtopen, path: gtopen.json }
+
+  report:
+    needs: [ours, postflop, gtopen]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { path: results, merge-multiple: true }
+      - run: python3 audit/report.py results | tee -a "$GITHUB_STEP_SUMMARY"

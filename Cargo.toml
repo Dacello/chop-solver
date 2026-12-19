@@ -2,7 +2,7 @@
 name = "chop-solver"
 version = "0.2.0"
 edition = "2021"
-description = "Heads-up turn and river DCFR solver for no-limit hold'em"
+description = "Heads-up flop, turn and river DCFR solver for no-limit hold'em"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Dacello/chop-solver"
 readme = "README.md"

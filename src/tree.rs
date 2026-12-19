@@ -205,8 +205,15 @@ impl<'a> Builder<'a> {
                 for pct in &menu.raise {
                     push(&mut out, Kind::Raise, facing + pct / 100.0 * after_call);
                 }
-                for x in &menu.raise_x {
-                    push(&mut out, Kind::Raise, x * s.street[o] - s.street[p]);
+                let threshold = self.spot.allin_threshold * behind;
+                let multiples = menu.raise_x.iter().map(|x| x * s.street[o]);
+                for to in multiples.chain(menu.raise_chips.iter().copied()) {
+                    let add = to - s.street[p];
+                    let all_in = add >= behind - SAME || add >= threshold;
+                    // a raise must add at least the bet or raise it answers
+                    if to - s.street[o] >= facing - SAME || all_in {
+                        push(&mut out, Kind::Raise, add);
+                    }
                 }
                 if menu.allin {
                     push(&mut out, Kind::AllIn, behind);
@@ -380,6 +387,60 @@ mod tests {
     }
 
     #[test]
+    fn raise_chips_raise_to_an_exact_amount() {
+        let mut s = spot(10_000.0);
+        s.river.bet = vec![50.0];
+        s.river.raise = vec![300.0];
+        s.river.raise_chips = vec![4.0, 15.0, 65.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = root else {
+            unreachable!()
+        };
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        // facing a bet of 5: the 300% raise to 65, then 15; 4 is below the bet
+        // and 65 is a duplicate
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 5.0, 65.0, 15.0]
+        );
+    }
+
+    #[test]
+    fn raise_chips_below_a_min_raise_are_dropped_unless_all_in() {
+        let mut s = spot(100.0);
+        s.river.bet = vec![150.0];
+        s.river.raise = Vec::new();
+        s.river.raise_chips = vec![19.8, 30.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        // facing a bet of 15, a raise to 19.8 adds less than 15
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 15.0, 30.0]
+        );
+        // with 20 behind, 19.8 is an all-in and stays
+        s.stack = 20.0;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(actions[2].kind, Kind::AllIn);
+        assert_eq!(actions[2].amount, 20.0);
+    }
+
+    #[test]
     fn raise_multiples_scale_the_bet_faced() {
         let mut s = spot(10_000.0);
         s.raise_cap = 2;
@@ -427,6 +488,62 @@ mod tests {
                 _ => unreachable!(),
             },
             10.0
+        );
+    }
+
+    #[test]
+    fn raise_multiples_below_a_min_raise_are_dropped() {
+        let mut s = spot(10_000.0);
+        s.river.bet = vec![50.0];
+        s.river.raise = Vec::new();
+        s.river.raise_x = vec![1.5, 2.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = &root else {
+            unreachable!()
+        };
+        // facing a bet of 5: 1.5x is a raise to 7.5, under the min-raise to 10
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 5.0, 10.0]
+        );
+    }
+
+    #[test]
+    fn geometric_bets_merge_with_equal_sizes_and_all_ins() {
+        let mut s = spot(40.0);
+        s.board = "Ah Kd 7c 2s".into();
+        let mut turn = s.river.clone();
+        turn.bet = vec![100.0];
+        turn.bet_geometric = true;
+        turn.allin = false;
+        s.turn = Some(turn);
+        // pot 10, stack 40: the geometric bet is the pot bet, offered once
+        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let Node::Decision { actions, .. } = &root else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 10.0]
+        );
+        // stack 12: the geometric bet of about 4.22 is over 30% of the stack,
+        // so it becomes the all-in, which the menu offers too
+        s.stack = 12.0;
+        s.allin_threshold = 0.3;
+        let turn = s.turn.as_mut().unwrap();
+        turn.bet = Vec::new();
+        turn.allin = true;
+        let root = Builder::new(&s, false, [1, 1], Vec::new()).build();
+        let Node::Decision { actions, .. } = &root else {
+            unreachable!()
+        };
+        assert_eq!(
+            actions.iter().map(|a| (a.kind, a.amount)).collect::<Vec<_>>(),
+            vec![(Kind::Check, 0.0), (Kind::AllIn, 12.0)]
         );
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `raise_chips` in a bet menu adds raises to exact amounts in chips.
 - `raise_x` raises to a multiple of the bet faced, and `bet_geometric` offers
   the bet that gets all in by the river at an even share of the pot.
 

@@ -14,6 +14,10 @@ pub struct Menu {
     /// Raises as a percent of the pot after calling.
     #[serde(default)]
     pub raise: Vec<f32>,
+    /// Extra raises in chips, each the amount raised to on this street, like
+    /// the exact raise a player faced.
+    #[serde(default)]
+    pub raise_chips: Vec<f32>,
     /// Raises as a multiple of the opponent's bet or raise: 2.5 raises to
     /// 2.5 times what the opponent has put in on this street.
     #[serde(default)]
@@ -57,7 +61,7 @@ const MAX_LINES: usize = 64;
 impl Menu {
     fn validate(&self, street: &str) -> Result<(), String> {
         if self.bet.len() + self.bet_chips.len() > MAX_SIZES
-            || self.raise.len() + self.raise_x.len() > MAX_SIZES
+            || self.raise.len() + self.raise_x.len() + self.raise_chips.len() > MAX_SIZES
         {
             return Err(format!(
                 "the {street} menu has more than {MAX_SIZES} sizes of one kind"
@@ -71,6 +75,9 @@ impl Menu {
         }
         if self.bet_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
             return Err(format!("{street} bet_chips must be positive"));
+        }
+        if self.raise_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
+            return Err(format!("{street} raise_chips must be positive"));
         }
         if self.raise_x.iter().any(|x| !x.is_finite() || *x <= 1.0) {
             return Err(format!("{street} raise_x multiples must be more than 1"));
@@ -155,4 +162,48 @@ pub struct Spot {
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]
     pub lines: Vec<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spot(river: &str) -> Spot {
+        serde_json::from_str(&format!(
+            r#"{{"board":"Ah Kd 7c 2s 3h","oop_range":"QQ","ip_range":"JJ","pot":10,"stack":100,
+                "river":{river},"target_exploitability":0.1,"max_iterations":10}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn raise_chips_must_be_positive() {
+        assert!(spot(r#"{"bet":[50],"raise_chips":[20]}"#).validate().is_ok());
+        assert!(spot(r#"{"bet":[50],"raise_chips":[0]}"#).validate().is_err());
+        assert!(spot(r#"{"bet":[50],"raise_chips":[-5]}"#).validate().is_err());
+    }
+
+    #[test]
+    fn raise_and_raise_chips_share_the_size_limit() {
+        let ok = r#"{"bet":[50],"raise":[100,200,300,400,500],"raise_chips":[1,2,3,4,5]}"#;
+        let over = r#"{"bet":[50],"raise":[100,200,300,400,500],"raise_chips":[1,2,3,4,5,6]}"#;
+        assert!(spot(ok).validate().is_ok());
+        assert!(spot(over).validate().is_err());
+    }
+
+    #[test]
+    fn raise_x_must_be_more_than_one() {
+        assert!(spot(r#"{"bet":[50],"raise_x":[2.5]}"#).validate().is_ok());
+        assert!(spot(r#"{"bet":[50],"raise_x":[1]}"#).validate().is_err());
+        assert!(spot(r#"{"bet":[50],"raise_x":[0.5]}"#).validate().is_err());
+        let mut nan = spot(r#"{"bet":[50]}"#);
+        nan.river.raise_x = vec![f32::NAN];
+        assert!(nan.validate().is_err());
+    }
+
+    #[test]
+    fn raise_x_shares_the_raise_size_limit() {
+        let over = r#"{"bet":[50],"raise":[100,200,300],"raise_x":[2,3,4],"raise_chips":[1,2,3,4,5]}"#;
+        assert!(spot(over).validate().is_err());
+    }
 }

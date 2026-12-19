@@ -1161,6 +1161,12 @@ fn prepare(spot: &Spot) -> Result<(Game, Street), String> {
     if street != Street::River && spot.turn.is_none() {
         return Err("a flop or turn spot needs a turn menu".into());
     }
+    if street == Street::River && spot.river.donk.is_some() {
+        return Err("donk sizes need a flop or turn spot: on a river spot, use the river bet sizes".into());
+    }
+    if street != Street::Flop && spot.turn.as_ref().is_some_and(|t| t.donk.is_some()) {
+        return Err("turn donk sizes need a flop spot: on a turn spot, use the turn bet sizes".into());
+    }
     Ok((Game::new(spot, &board)?, street))
 }
 

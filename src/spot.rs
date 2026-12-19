@@ -16,6 +16,11 @@ pub struct Menu {
     /// Raises as a percent of the pot after calling.
     #[serde(default)]
     pub raise: Vec<f32>,
+    /// On the turn of a flop spot or the river of a flop or turn spot, bets
+    /// as a percent of the pot for the out-of-position player leading into
+    /// the last street's last aggressor, in place of `bet`.
+    #[serde(default)]
+    pub donk: Option<Vec<f32>>,
     /// Extra raises in chips, each the amount raised to on this street, like
     /// the exact raise a player faced.
     #[serde(default)]
@@ -61,10 +66,23 @@ impl Menu {
                 "the {street} menu has more than {MAX_SIZES} sizes of one kind"
             ));
         }
-        let percents = self.bet.iter().chain(&self.raise);
+        if self
+            .donk
+            .as_ref()
+            .is_some_and(|d| d.len() + self.bet_chips.len() > MAX_SIZES)
+        {
+            return Err(format!(
+                "the {street} menu has more than {MAX_SIZES} sizes of one kind"
+            ));
+        }
+        let percents = self
+            .bet
+            .iter()
+            .chain(&self.raise)
+            .chain(self.donk.iter().flatten());
         if percents.clone().any(|p| !p.is_finite() || *p < 1.0) {
             return Err(format!(
-                "{street} bet and raise sizes must be at least 1 (percent of the pot)"
+                "{street} bet, raise and donk sizes must be at least 1 (percent of the pot)"
             ));
         }
         if self.bet_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
@@ -93,6 +111,30 @@ impl Spot {
             turn.validate("turn")?;
         }
         self.river.validate("river")?;
+        if let Some(menu) = &self.flop_ip {
+            if self.flop.is_none() {
+                return Err("flop_ip needs a flop menu".into());
+            }
+            menu.validate("flop_ip")?;
+        }
+        if let Some(menu) = &self.turn_ip {
+            if self.turn.is_none() {
+                return Err("turn_ip needs a turn menu".into());
+            }
+            menu.validate("turn_ip")?;
+        }
+        if let Some(menu) = &self.river_ip {
+            menu.validate("river_ip")?;
+        }
+        let donks = [
+            ("flop", self.flop.as_ref()),
+            ("flop_ip", self.flop_ip.as_ref()),
+            ("turn_ip", self.turn_ip.as_ref()),
+            ("river_ip", self.river_ip.as_ref()),
+        ];
+        if let Some((street, _)) = donks.iter().find(|(_, m)| m.is_some_and(|m| m.donk.is_some())) {
+            return Err(format!("donk sizes go in the turn or river menu, not {street}"));
+        }
         if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
             return Err("allin_threshold must be in (0, 1]".into());
         }
@@ -133,6 +175,15 @@ pub struct Spot {
     /// Sizes on the turn. Required for a flop or turn spot.
     pub turn: Option<Menu>,
     pub river: Menu,
+    /// The in-position player's flop sizes, when they differ from `flop`.
+    #[serde(default)]
+    pub flop_ip: Option<Menu>,
+    /// The in-position player's turn sizes, when they differ from `turn`.
+    #[serde(default)]
+    pub turn_ip: Option<Menu>,
+    /// The in-position player's river sizes, when they differ from `river`.
+    #[serde(default)]
+    pub river_ip: Option<Menu>,
     /// A bet or raise that would put in at least this share of the chips the
     /// player has behind becomes an all-in.
     #[serde(default = "default_threshold")]

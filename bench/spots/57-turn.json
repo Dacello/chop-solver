@@ -1,0 +1,35 @@
+{
+ "board": "6d,3h,7d,4h",
+ "oop_range": "QQ,JJ,TT,99,88,77,AKs,AQs,AJs,ATs,KQs,KJs,QJs,JTs,T9s,98s,87s,AKo,AQo",
+ "ip_range": "AA,KK,QQ,JJ,TT,AKs,AQs,AJs,A5s,A4s,KQs,KJs,QJs,JTs,T9s,AKo,AQo",
+ "pot": 30.7,
+ "stack": 82.9,
+ "river": {
+  "bet": [
+   66
+  ],
+  "raise": [
+   300
+  ]
+ },
+ "turn": {
+  "bet": [
+   33,
+   66,
+   125,
+   150,
+   200
+  ],
+  "raise": [
+   300
+  ]
+ },
+ "target_exploitability": 0.3,
+ "max_iterations": 3000,
+ "threads": 2,
+ "lines": [
+  [
+   "check"
+  ]
+ ]
+}

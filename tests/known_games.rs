@@ -1,0 +1,81 @@
+use chop_solver::solve::solve;
+use chop_solver::spot::Spot;
+
+fn spot(json: &str) -> Spot {
+    serde_json::from_str(json).unwrap()
+}
+
+fn freq(node: &chop_solver::solve::NodeReport, cards: &str, action: usize) -> f32 {
+    node.combos.iter().find(|c| c.cards == cards).unwrap().strategy[action]
+}
+
+/// The textbook river toy game: OOP holds the nuts or air in equal amounts, IP
+/// a bluff catcher, and the only bet is pot-sized. At equilibrium OOP bets the
+/// nuts every time and bluffs half its air (one bluff for every two value
+/// bets), and IP calls half the time.
+#[test]
+fn solves_the_polarized_river_game() {
+    let s = spot(
+        r#"{"board": "Kc Td 7h 4s 2c", "oop_range": "KhKs,3d3s", "ip_range": "QhQs",
+            "pot": 10, "stack": 1000,
+            "river": {"bet": [100], "allin": false},
+            "target_exploitability": 0.01, "max_iterations": 20000, "threads": 1,
+            "lines": [[], ["bet:10"]]}"#,
+    );
+    let out = solve(&s).unwrap();
+    assert!(out.exploitability_pct <= 0.01, "{}", out.exploitability_pct);
+    let (root, facing) = (&out.nodes[0], &out.nodes[1]);
+    assert_eq!(root.actions.len(), 2);
+    assert!((freq(root, "KsKh", 1) - 1.0).abs() < 0.02);
+    assert!((freq(root, "3s3d", 1) - 0.5).abs() < 0.02);
+    assert!((freq(facing, "QsQh", 1) - 0.5).abs() < 0.02);
+
+    // the nuts win the pot, plus the bet when called: 10 + 0.5 * 10
+    let nuts = root.combos.iter().find(|c| c.cards == "KsKh").unwrap();
+    assert!((nuts.ev[1].unwrap() - 15.0).abs() < 0.1, "{:?}", nuts.ev);
+}
+
+/// When IP can never win, it folds to every bet and OOP's value is the pot.
+#[test]
+fn a_dominated_range_folds() {
+    let s = spot(
+        r#"{"board": "Kc Td 7h 4s 2c", "oop_range": "KhKs", "ip_range": "3d3s",
+            "pot": 10, "stack": 50,
+            "river": {"bet": [50, 100]},
+            "target_exploitability": 0.01, "max_iterations": 2000, "threads": 1,
+            "lines": [["bet:5"]]}"#,
+    );
+    let out = solve(&s).unwrap();
+    assert!(freq(&out.nodes[0], "3s3d", 0) > 0.99);
+}
+
+/// A turn spot runs every river card and still converges.
+#[test]
+fn converges_on_a_turn_spot() {
+    let s = spot(
+        r#"{"board": "Qs 9h 4d 2c", "oop_range": "AQ,KQs,99,44,JTs,65s,A5s",
+            "ip_range": "QJs,TT,88,AJs,KTs,76s",
+            "pot": 10, "stack": 30,
+            "turn": {"bet": [33, 66, 125], "raise": [300]},
+            "river": {"bet": [66], "raise": [300]},
+            "target_exploitability": 0.3, "max_iterations": 2000, "threads": 2,
+            "lines": [["check"]]}"#,
+    );
+    let out = solve(&s).unwrap();
+    assert!(out.exploitability_pct <= 0.3, "{}", out.exploitability_pct);
+    let node = &out.nodes[0];
+    assert_eq!(node.player, 1);
+    for c in &node.combos {
+        let total: f32 = c.strategy.iter().sum();
+        assert!((total - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn rejects_bad_spots() {
+    let base = r#""oop_range": "AA", "ip_range": "KK", "pot": 10, "stack": 50,
+                  "river": {"bet": [50]}, "target_exploitability": 0.1, "max_iterations": 10"#;
+    assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c", {base}}}"#))).is_err());
+    assert!(solve(&spot(&format!(r#"{{"board": "Ah Kd 2c 3s", {base}}}"#))).is_err());
+    assert!(solve(&spot(&format!(r#"{{"board": "Ah Ad Kc Kd Ks", {base}}}"#))).is_err());
+}

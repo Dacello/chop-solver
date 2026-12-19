@@ -144,6 +144,8 @@ A bet menu:
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
 | `raise` | Raise sizes as percents of the pot after calling. |
+| `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1. |
+| `bet_geometric` | Whether to offer the bet that, made at the same share of the pot on every street left, gets the shorter stack all in by the river. Default `false`. |
 | `allin` | Whether an all-in is always offered. Default `true`. |
 
 Input that is malformed or would build an unreasonable tree is refused

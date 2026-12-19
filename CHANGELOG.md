@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `raise_chips` in a bet menu adds raises to exact amounts in chips.
+
 ## 0.2.0 (2026-12-18)
 
 - About 2.7x faster on deep-stacked turn spots.

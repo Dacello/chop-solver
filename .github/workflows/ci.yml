@@ -3,10 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+  # draft PRs run nothing; marking one ready runs CI
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   test:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     env:
       RAYON_NUM_THREADS: 2

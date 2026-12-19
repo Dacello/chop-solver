@@ -8,7 +8,7 @@ repository = "https://github.com/Dacello/chop-solver"
 readme = "README.md"
 keywords = ["poker", "solver", "cfr", "game-theory", "holdem"]
 categories = ["algorithms", "games", "command-line-utilities"]
-rust-version = "1.87"
+rust-version = "1.88"
 exclude = ["/.github", "/audit", "/bench", "/tests/bench.rs"]
 
 [dependencies]

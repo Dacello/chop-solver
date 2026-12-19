@@ -8,7 +8,7 @@ use crate::cards::{card_name, Card};
 use crate::eval::evaluate;
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
-use crate::tree::{Action, Builder, Kind, Node, NO_CARD};
+use crate::tree::{Action, Builder, Deal, Kind, Node, NO_CARD};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
@@ -16,22 +16,101 @@ use std::time::Instant;
 /// Opponent reach in total and per card.
 type Sums = (f32, [f32; 52]);
 
-// DCFR (Brown and Sandholm 2019): alpha 1.5, beta 0, gamma 2
+// DCFR (Brown and Sandholm 2019) with alpha 1.5, beta 0 and gamma 3. The
+// paper's gamma of 2 takes about 5% more iterations on the bench spots.
 const ALPHA: f64 = 1.5;
-const GAMMA: f64 = 2.0;
+const GAMMA: f64 = 3.0;
 
-/// A combo the board doesn't block, in a list ordered by strength.
+/// What an iteration keeps of the positive regrets, the negative regrets and
+/// the strategy sums before it adds to them.
 #[derive(Clone, Copy)]
-struct Entry {
-    strength: i32,
-    index: u32,
-    cards: [u8; 2],
+struct Keep {
+    positive: f32,
+    negative: f32,
+    sum: f32,
 }
 
-/// Per board: each player's live combos ordered by strength, and which
+impl Keep {
+    fn at(iteration: u32) -> Keep {
+        let t = iteration as f64;
+        let ta = t.powf(ALPHA);
+        Keep {
+            positive: (ta / (ta + 1.0)) as f32,
+            negative: 0.5,
+            sum: (t / (t + 1.0)).powf(GAMMA) as f32,
+        }
+    }
+}
+
+/// Per-card sums, padded to 64 so `slot` indexes them without a bounds check.
+type PerCard = [f32; 64];
+
+#[inline(always)]
+fn slot(card: Card) -> usize {
+    card as usize & 63
+}
+
+/// One of a combo's cards, for summing reach per card.
+#[derive(Clone, Copy)]
+struct Held {
+    combo: u16,
+    card: Card,
+}
+
+/// One addition to a running sum: the sum it extends and the combo whose
+/// reach it adds.
+#[derive(Clone, Copy)]
+struct Add {
+    onto: u16,
+    combo: u16,
+}
+
+/// One step of a showdown sweep up the strength order: the combo whose
+/// reach joins the overall running sum, and two additions to the per-card
+/// running sums. The per-card additions run in their own order, interleaved
+/// across cards, and ride along two per step so the loops share one pass.
+#[derive(Clone, Copy)]
+struct Step {
+    combo: u16,
+    adds: [Add; 2],
+}
+
+/// Where the opponent reach below some strength ends: in the overall
+/// running sum, and in the running sums of each of a combo's two cards.
+#[derive(Clone, Copy)]
+struct Ends {
+    run: u16,
+    cards: [u16; 2],
+}
+
+/// One of a player's combos the board doesn't block, with where its
+/// showdown sums sit in the opponent's `Sweep`.
+#[derive(Clone, Copy)]
+struct Hand {
+    combo: u16,
+    cards: [Card; 2],
+    /// The same two cards in the opponent's range.
+    twin: Option<u16>,
+    /// The opponent reach that is weaker.
+    weaker: Ends,
+    /// The opponent reach that is weaker or equal.
+    at_most: Ends,
+}
+
+/// A player's live combos as the opponent at a showdown. Per-card running
+/// sum `52 + i` is addition `i`; sums 0 to 51 are each card's empty sum.
+struct Sweep {
+    /// One step per live combo, weakest first.
+    steps: Vec<Step>,
+    /// Each card's final running sum.
+    last: [u16; 52],
+}
+
+/// Per board: each player's live combos, their order by strength, and which
 /// combos the board blocks.
 struct Table {
-    sorted: [Vec<Entry>; 2],
+    hands: [Vec<Hand>; 2],
+    sweep: [Sweep; 2],
     blocked: [Vec<bool>; 2],
 }
 
@@ -39,10 +118,110 @@ pub struct Game {
     pot: f32,
     combos: [Vec<Combo>; 2],
     /// For each combo, the index of the same two cards in the other range.
-    twin: [Vec<i32>; 2],
+    twin: [Vec<Option<u16>>; 2],
     tables: Vec<Option<Table>>,
+    /// Each player's (combo, card) pairs for `card_sums`, a card's combos in
+    /// order but the cards interleaved, two per entry.
+    held: [Vec<[Held; 2]>; 2],
+    /// Suit swaps that leave the board and both ranges as they are: for each
+    /// player's combo, the combo it becomes.
+    swaps: Vec<[Vec<u16>; 2]>,
+    /// River cards a turn spot deals.
+    river: Vec<Deal>,
     /// Cards a chance node can deal to one pair of hands.
     deals: f32,
+}
+
+/// `card` with suits `x` and `y` swapped.
+fn swap_suits(card: Card, x: u8, y: u8) -> Card {
+    match card & 3 {
+        s if s == x => card - x + y,
+        s if s == y => card - y + x,
+        _ => card,
+    }
+}
+
+/// Where a swap of suits `x` and `y` sends each combo, if it leaves the
+/// range as it is.
+fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
+    let to = |c: &Combo| {
+        let [a, b] = c.cards.map(|card| swap_suits(card, x, y));
+        combos
+            .iter()
+            .position(|o| o.holds(a) && o.holds(b) && o.weight == c.weight)
+            .map(|i| i as u16)
+    };
+    combos.iter().map(to).collect()
+}
+
+/// The (combo, card) pairs of `combos`, a card's combos in order but the
+/// cards interleaved, so sums per card don't wait on one another.
+fn interleave(combos: &[Combo]) -> Vec<[Held; 2]> {
+    let mut by_card: Vec<Vec<u16>> = vec![Vec::new(); 52];
+    for (i, c) in combos.iter().enumerate() {
+        by_card[c.cards[0] as usize].push(i as u16);
+        by_card[c.cards[1] as usize].push(i as u16);
+    }
+    let longest = by_card.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out = Vec::with_capacity(2 * combos.len());
+    for step in 0..longest {
+        for (card, list) in by_card.iter().enumerate() {
+            if let Some(&combo) = list.get(step) {
+                out.push(Held {
+                    combo,
+                    card: card as Card,
+                });
+            }
+        }
+    }
+    out.as_chunks::<2>().0.to_vec()
+}
+
+/// The suit swaps that leave the board and both ranges as they are.
+struct SuitSwaps {
+    /// For each swap and player, the combo each of its combos becomes.
+    swaps: Vec<[Vec<u16>; 2]>,
+    /// For each suit, the lowest suit it can swap with and that swap's index.
+    plays_as: [(u8, usize); 4],
+}
+
+fn suit_swaps(board: &[Card], combos: &[Vec<Combo>; 2], enabled: bool) -> SuitSwaps {
+    let mut swaps = Vec::new();
+    let mut plays_as = [(0, 0), (1, 0), (2, 0), (3, 0)];
+    if !enabled {
+        return SuitSwaps { swaps, plays_as };
+    }
+    for y in 1..4u8 {
+        for x in 0..y {
+            if !board.iter().all(|&b| board.contains(&swap_suits(b, x, y))) {
+                continue;
+            }
+            if let (Some(oop), Some(ip)) = (swapped(&combos[0], x, y), swapped(&combos[1], x, y)) {
+                plays_as[y as usize] = (x, swaps.len());
+                swaps.push([oop, ip]);
+                break;
+            }
+        }
+    }
+    SuitSwaps { swaps, plays_as }
+}
+
+/// The river cards a turn board deals: one per card that plays alike under
+/// the suit swaps, carrying the cards it stands for.
+fn river_deals(board: &[Card], plays_as: &[(u8, usize); 4]) -> Vec<Deal> {
+    let mut deals: Vec<Deal> = Vec::new();
+    for card in (0..52).filter(|c| !board.contains(c)) {
+        let (suit, swap) = plays_as[card as usize & 3];
+        let shown = card - (card & 3) + suit;
+        match deals.iter_mut().find(|d| shown != card && d.card == shown) {
+            Some(deal) => deal.mirrors.push((card, swap)),
+            None => deals.push(Deal {
+                card,
+                mirrors: Vec::new(),
+            }),
+        }
+    }
+    deals
 }
 
 impl Game {
@@ -63,14 +242,24 @@ impl Game {
                     combos[1 - p]
                         .iter()
                         .position(|o| o.holds(c.cards[0]) && o.holds(c.cards[1]))
-                        .map_or(-1, |i| i as i32)
+                        .map(|i| i as u16)
                 })
                 .collect()
         });
+        let held = [interleave(&combos[0]), interleave(&combos[1])];
+        let SuitSwaps { swaps, plays_as } = suit_swaps(board, &combos, spot.isomorphism);
+        let river = if board.len() == 4 {
+            river_deals(board, &plays_as)
+        } else {
+            Vec::new()
+        };
         let mut game = Game {
             pot: spot.pot,
             combos,
             twin,
+            held,
+            swaps,
+            river,
             tables: (0..53).map(|_| None).collect(),
             deals: 0.0,
         };
@@ -87,14 +276,15 @@ impl Game {
     }
 
     fn table(&self, board: &[Card]) -> Table {
-        let mut sorted: [Vec<Entry>; 2] = Default::default();
-        let mut blocked: [Vec<bool>; 2] = Default::default();
-        for p in 0..2 {
-            blocked[p] = self.combos[p]
+        let blocked = [0, 1].map(|p| {
+            self.combos[p]
                 .iter()
                 .map(|c| board.iter().any(|&b| c.holds(b)))
-                .collect();
-            let mut entries: Vec<Entry> = self.combos[p]
+                .collect::<Vec<bool>>()
+        });
+        // live combos as (strength, combo), weakest first
+        let sorted = [0, 1].map(|p| {
+            let mut live: Vec<(i32, usize)> = self.combos[p]
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !blocked[p][*i])
@@ -106,17 +296,81 @@ impl Game {
                     } else {
                         0
                     };
-                    Entry {
-                        strength,
-                        index: i as u32,
-                        cards: c.cards,
+                    (strength, i)
+                })
+                .collect();
+            live.sort_by_key(|e| e.0);
+            live
+        });
+        // per card, the strengths of the combos that hold it and the running
+        // sum before each
+        let mut by_card: [Vec<Vec<(i32, u16)>>; 2] = [vec![Vec::new(); 52], vec![Vec::new(); 52]];
+        let sweep = [0, 1].map(|p| {
+            let mut lists: Vec<Vec<(i32, u16)>> = vec![Vec::new(); 52];
+            for &(strength, i) in &sorted[p] {
+                for card in self.combos[p][i].cards {
+                    lists[card as usize].push((strength, i as u16));
+                }
+            }
+            let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+            let mut adds: Vec<Add> = Vec::new();
+            let mut last: Vec<u16> = (0..52).collect();
+            for step in 0..longest {
+                for (card, list) in lists.iter().enumerate() {
+                    if let Some(&(strength, combo)) = list.get(step) {
+                        by_card[p][card].push((strength, last[card]));
+                        adds.push(Add {
+                            onto: last[card],
+                            combo,
+                        });
+                        last[card] = (51 + adds.len()) as u16;
+                    }
+                }
+            }
+            for (card, list) in by_card[p].iter_mut().enumerate() {
+                list.push((i32::MAX, last[card]));
+            }
+            let steps = sorted[p].iter().zip(adds.as_chunks::<2>().0);
+            Sweep {
+                last: std::array::from_fn(|card| last[card]),
+                steps: steps
+                    .map(|(&(_, combo), &adds)| Step {
+                        combo: combo as u16,
+                        adds,
+                    })
+                    .collect(),
+            }
+        });
+        let hands = [0, 1].map(|p| {
+            let theirs = &sorted[1 - p];
+            let mut hands: Vec<Hand> = sorted[p]
+                .iter()
+                .map(|&(strength, i)| {
+                    let cards = self.combos[p][i].cards;
+                    let ends = |s: i32| Ends {
+                        run: theirs.partition_point(|e| e.0 < s) as u16,
+                        cards: cards.map(|card| {
+                            let list = &by_card[1 - p][card as usize];
+                            list[list.partition_point(|e| e.0 < s)].1
+                        }),
+                    };
+                    Hand {
+                        combo: i as u16,
+                        cards,
+                        twin: self.twin[p][i],
+                        weaker: ends(strength),
+                        at_most: ends(strength + 1),
                     }
                 })
                 .collect();
-            entries.sort_by_key(|e| e.strength);
-            sorted[p] = entries;
+            hands.sort_by_key(|h| h.combo);
+            hands
+        });
+        Table {
+            hands,
+            sweep,
+            blocked,
         }
-        Table { sorted, blocked }
     }
 
     fn weights(&self, p: usize) -> Vec<f32> {
@@ -125,143 +379,211 @@ impl Game {
 
     /// Opponent reach in total and per card, for card removal.
     fn card_sums(&self, opp: usize, reach: &[f32]) -> Sums {
-        let mut per_card = [0.0f32; 52];
+        // one loop, so the per-card sums fill the wait on the total's chain
         let mut total = 0.0;
-        for (c, &r) in self.combos[opp].iter().zip(reach) {
+        let mut per_card: PerCard = [0.0; 64];
+        for (&r, [a, b]) in reach.iter().zip(&self.held[opp]) {
             total += r;
-            per_card[c.cards[0] as usize] += r;
-            per_card[c.cards[1] as usize] += r;
+            per_card[slot(a.card)] += reach[a.combo as usize];
+            per_card[slot(b.card)] += reach[b.combo as usize];
         }
-        (total, per_card)
+        (total, per_card[..52].try_into().expect("52 cards"))
+    }
+
+    /// The opponent reach on combo `h`'s twin, which card removal takes out
+    /// twice.
+    #[inline(always)]
+    fn twin_reach(&self, t: usize, h: usize, reach: &[f32]) -> f32 {
+        self.twin[t][h].map_or(0.0, |i| reach[i as usize])
     }
 
     /// Opponent reach that doesn't share a card with combo `h` of player `t`.
     #[inline(always)]
     fn compatible(&self, t: usize, h: usize, reach: &[f32], total: f32, per_card: &[f32; 52]) -> f32 {
         let c = &self.combos[t][h];
-        let same = self.twin[t][h];
-        total - per_card[c.cards[0] as usize] - per_card[c.cards[1] as usize]
-            + if same >= 0 { reach[same as usize] } else { 0.0 }
+        total - per_card[c.cards[0] as usize] - per_card[c.cards[1] as usize] + self.twin_reach(t, h, reach)
     }
 
-    /// Player `t`'s values at a fold or showdown. `sums` is `card_sums` of `ro`.
-    fn terminal(&self, node: &Node, t: usize, ro: &[f32], sums: &Sums, out: &mut [f32]) {
-        match node {
-            Node::Fold { folder, total, board } => self.fold(*folder, *total, *board, t, ro, sums, out),
-            Node::Showdown { total, board } => self.showdown(*total, *board, t, ro, sums, out),
-            _ => unreachable!("not a terminal"),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn fold(
-        &self,
-        folder: usize,
-        total: [f32; 2],
-        board: usize,
-        t: usize,
-        ro: &[f32],
-        sums: &Sums,
-        out: &mut [f32],
-    ) {
-        let table = self.tables[board].as_ref().expect("fold board");
-        let pay = if folder == t {
-            -total[t]
-        } else {
-            self.pot + total[1 - t]
-        };
-        let (sum, pc) = sums;
-        let blocked = &table.blocked[t];
+    /// For each of player `t`'s combos, the opponent reach `ro` that shares
+    /// no card with it.
+    fn compatible_into(&self, t: usize, ro: &[f32], out: &mut [f32]) {
+        let (total, per_card) = self.card_sums(1 - t, ro);
         for (h, o) in out.iter_mut().enumerate() {
-            *o = if blocked[h] {
-                0.0
-            } else {
-                pay * self.compatible(t, h, ro, *sum, pc)
-            };
+            *o = self.compatible(t, h, ro, total, &per_card);
         }
     }
 
-    /// Values at a showdown in one sweep up the strength order, a group of
-    /// equally strong combos at a time. Before the opponent's equal group is
-    /// added the running sums give the weaker reach, after it the reach that
-    /// is weaker or equal; the rest of the compatible reach is stronger. All
-    /// sums are net of card removal.
-    #[allow(clippy::too_many_arguments)]
-    fn showdown(&self, total: [f32; 2], board: usize, t: usize, ro: &[f32], sums: &Sums, out: &mut [f32]) {
+    /// Player `t`'s values at every fold and showdown among `nodes`, which
+    /// the opponent reaches with `ro`. `out` has a row of combos per node;
+    /// the rows of other nodes are left as they are.
+    fn terminals(&self, nodes: &[Node], t: usize, ro: &[f32], out: &mut [f32]) {
+        let m = self.combos[t].len();
+        // a showdown works out the compatible reach on its way, so the
+        // folds beside it take theirs from it
+        let mut compatible = take(m);
+        let first = nodes.iter().position(|n| matches!(n, Node::Showdown { .. }));
+        match first {
+            Some(k) => self.showdown(&nodes[k], t, ro, &mut compatible, &mut out[k * m..(k + 1) * m]),
+            None if nodes.iter().any(Node::is_terminal) => self.compatible_into(t, ro, &mut compatible),
+            None => return,
+        }
+        for (k, node) in nodes.iter().enumerate() {
+            let row = &mut out[k * m..(k + 1) * m];
+            match node {
+                Node::Fold { folder, total, board } => {
+                    let blocked = &self.tables[*board].as_ref().expect("fold board").blocked[t];
+                    let pay = if *folder == t {
+                        -total[t]
+                    } else {
+                        self.pot + total[1 - t]
+                    };
+                    for ((o, &blocked), &compatible) in row.iter_mut().zip(blocked).zip(compatible.iter()) {
+                        *o = if blocked { 0.0 } else { pay * compatible };
+                    }
+                }
+                Node::Showdown { .. } if Some(k) != first => self.showdown(node, t, ro, &mut take(m), row),
+                _ => {}
+            }
+        }
+    }
+
+    /// Values at a showdown, and in `compatible` the opponent reach that
+    /// shares no card with each combo (zero for a combo the board blocks).
+    /// Running sums of the opponent's reach up the strength order, in all
+    /// and per card, give each combo the reach that is weaker and the reach
+    /// that is weaker or equal, net of card removal; the rest of the
+    /// compatible reach is stronger. The sums run over the combos the board
+    /// doesn't block, so `ro` must be zero for the others.
+    fn showdown(&self, node: &Node, t: usize, ro: &[f32], compatible: &mut [f32], out: &mut [f32]) {
+        let Node::Showdown { total, board } = node else {
+            unreachable!("not a showdown")
+        };
         let opp = 1 - t;
-        let table = self.tables[board].as_ref().expect("showdown board");
-        let (mine, theirs) = (&table.sorted[t], &table.sorted[opp]);
+        let table = self.tables[*board].as_ref().expect("showdown board");
+        let sweep = &table.sweep[opp];
         let win = self.pot + total[opp];
         let lose = -total[t];
         let tie = self.pot / 2.0 + (total[opp] - total[t]) / 2.0;
-        let (sum, all) = sums;
-        let twin = &self.twin[t];
-        out.fill(0.0);
 
-        let (mut run, mut pc, mut j) = (0.0f32, [0.0f32; 52], 0usize);
-        let add = |o: &Entry, run: &mut f32, pc: &mut [f32; 52]| {
-            let r = ro[o.index as usize];
-            *run += r;
-            pc[o.cards[0] as usize] += r;
-            pc[o.cards[1] as usize] += r;
-        };
-        let mut start = 0;
-        while start < mine.len() {
-            let strength = mine[start].strength;
-            let end = start
-                + mine[start..]
-                    .iter()
-                    .take_while(|e| e.strength == strength)
-                    .count();
-            let group = &mine[start..end];
-            while j < theirs.len() && theirs[j].strength < strength {
-                add(&theirs[j], &mut run, &mut pc);
-                j += 1;
-            }
-            for e in group {
-                let weaker = run - pc[e.cards[0] as usize] - pc[e.cards[1] as usize];
-                out[e.index as usize] = (win - tie) * weaker;
-            }
-            while j < theirs.len() && theirs[j].strength == strength {
-                add(&theirs[j], &mut run, &mut pc);
-                j += 1;
-            }
-            for e in group {
-                let (a, b, h) = (e.cards[0] as usize, e.cards[1] as usize, e.index as usize);
-                // the same two cards in the other range tie with us, and taking
-                // out both cards removes them twice
-                let same = if twin[h] >= 0 { ro[twin[h] as usize] } else { 0.0 };
-                let at_most = run - pc[a] - pc[b] + same;
-                let compatible = sum - all[a] - all[b] + same;
-                out[h] += (tie - lose) * at_most + lose * compatible;
-            }
-            start = end;
+        // one loop, so the per-card sums fill the wait on the run's chain
+        let n = sweep.steps.len();
+        let mut run = take(n + 1);
+        let mut held = take(52 + 2 * n);
+        let mut so_far = 0.0f32;
+        run[0] = 0.0;
+        held[..52].fill(0.0);
+        for (k, step) in sweep.steps.iter().enumerate() {
+            so_far += ro[step.combo as usize];
+            run[k + 1] = so_far;
+            let [a, b] = step.adds;
+            held[52 + 2 * k] = held[a.onto as usize] + ro[a.combo as usize];
+            held[53 + 2 * k] = held[b.onto as usize] + ro[b.combo as usize];
+        }
+        let mut all: PerCard = [0.0; 64];
+        for (sum, &last) in all.iter_mut().zip(&sweep.last) {
+            *sum = held[last as usize];
+        }
+
+        out.fill(0.0);
+        compatible.fill(0.0);
+        for hand in &table.hands[t] {
+            let h = hand.combo as usize;
+            let (w, m) = (hand.weaker, hand.at_most);
+            let weaker = run[w.run as usize] - held[w.cards[0] as usize] - held[w.cards[1] as usize];
+            // the same two cards in the other range tie with us, and taking
+            // out both cards removes them twice
+            let same = hand.twin.map_or(0.0, |i| ro[i as usize]);
+            let at_most = run[m.run as usize] - held[m.cards[0] as usize] - held[m.cards[1] as usize] + same;
+            let free = so_far - all[slot(hand.cards[0])] - all[slot(hand.cards[1])] + same;
+            compatible[h] = free;
+            out[h] = (win - tie) * weaker + ((tie - lose) * at_most + lose * free);
         }
     }
 
-    /// Zeroes the reach of combos that hold `card`.
-    fn without(&self, p: usize, reach: &[f32], card: Card) -> Vec<f32> {
-        self.combos[p]
-            .iter()
-            .zip(reach)
-            .map(|(c, &r)| if c.holds(card) { 0.0 } else { r })
-            .collect()
+    /// Copies `reach` into `out` with the combos that hold `card` zeroed.
+    /// Returns whether any reach is left above zero.
+    fn without_into(&self, p: usize, reach: &[f32], card: Card, out: &mut [f32]) -> bool {
+        let mut live = false;
+        for ((o, c), &r) in out.iter_mut().zip(&self.combos[p]).zip(reach) {
+            *o = if c.holds(card) { 0.0 } else { r };
+            live |= *o != 0.0;
+        }
+        live
     }
 }
 
-fn regret_match(regret: &[f32], actions: usize, combos: usize) -> Vec<f32> {
-    let mut s = vec![0.0; regret.len()];
-    for h in 0..combos {
-        let total: f32 = (0..actions).map(|k| regret[k * combos + h].max(0.0)).sum();
-        for k in 0..actions {
-            s[k * combos + h] = if total > 0.0 {
-                regret[k * combos + h].max(0.0) / total
-            } else {
-                1.0 / actions as f32
-            };
+/// Writes the current strategy, from positive regrets, into `s`. Works an
+/// action at a time so the loops vectorize.
+fn regret_match(regret: &[f32], actions: usize, combos: usize, s: &mut [f32]) {
+    let mut total = take(combos);
+    for (t, r) in total.iter_mut().zip(regret) {
+        *t = r.max(0.0);
+    }
+    for k in 1..actions {
+        let row = &regret[k * combos..(k + 1) * combos];
+        for (t, r) in total.iter_mut().zip(row) {
+            *t += r.max(0.0);
         }
     }
-    s
+    let uniform = 1.0 / actions as f32;
+    for k in 0..actions {
+        let row = &regret[k * combos..(k + 1) * combos];
+        let out = &mut s[k * combos..(k + 1) * combos];
+        for ((o, r), &t) in out.iter_mut().zip(row).zip(total.iter()) {
+            *o = if t > 0.0 { r.max(0.0) / t } else { uniform };
+        }
+    }
+}
+
+thread_local! {
+    /// Spare buffers, so training doesn't allocate at every node.
+    static POOL: std::cell::RefCell<Vec<Vec<f32>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Buffers a thread keeps; more are dropped. Rayon hands buffers between
+/// threads, so an uncapped pool grows on whichever thread collects them.
+const POOL_CAP: usize = 16;
+
+/// A scratch buffer from the pool of the thread that asked. It goes to the
+/// pool of the thread that drops it.
+struct Buf {
+    all: Vec<f32>,
+    len: usize,
+}
+
+/// A buffer of length `n` holding whatever its last user left in it.
+fn take(n: usize) -> Buf {
+    let mut all = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+    if all.len() < n {
+        all.resize(n, 0.0);
+    }
+    Buf { all, len: n }
+}
+
+impl std::ops::Deref for Buf {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        &self.all[..self.len]
+    }
+}
+
+impl std::ops::DerefMut for Buf {
+    fn deref_mut(&mut self) -> &mut [f32] {
+        &mut self.all[..self.len]
+    }
+}
+
+impl Drop for Buf {
+    fn drop(&mut self) {
+        let all = std::mem::take(&mut self.all);
+        POOL.with(|p| {
+            let mut pool = p.borrow_mut();
+            if pool.len() < POOL_CAP {
+                pool.push(all);
+            }
+        });
+    }
 }
 
 fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
@@ -280,37 +602,80 @@ fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
 }
 
 fn scaled(reach: &[f32], strategy: &[f32], k: usize) -> Vec<f32> {
-    let m = reach.len();
-    reach
-        .iter()
-        .enumerate()
-        .map(|(h, r)| r * strategy[k * m + h])
-        .collect()
+    let mut out = vec![0.0; reach.len()];
+    scale_into(reach, strategy, k, &mut out);
+    out
 }
 
-/// One DCFR pass that updates player `t`. `out` gets `t`'s counterfactual values.
-fn train(g: &Game, node: &mut Node, t: usize, rt: &[f32], ro: &[f32], out: &mut [f32], iteration: u32) {
+/// `reach` times action `k`'s probability. Returns whether any is above zero.
+fn scale_into(reach: &[f32], strategy: &[f32], k: usize, out: &mut [f32]) -> bool {
+    let m = reach.len();
+    let mut live = false;
+    for (h, (o, r)) in out.iter_mut().zip(reach).enumerate() {
+        *o = r * strategy[k * m + h];
+        live |= *o != 0.0;
+    }
+    live
+}
+
+/// One DCFR pass that updates player `t`. `out` gets `t`'s counterfactual
+/// values. `live` is false when no opponent combo reaches the node: every
+/// value below is zero then, so folds and showdowns aren't evaluated, but
+/// regrets are still discounted and the average strategy still accumulates.
+#[allow(clippy::too_many_arguments)]
+fn train(
+    g: &Game,
+    node: &mut Node,
+    t: usize,
+    rt: &[f32],
+    ro: &[f32],
+    live: bool,
+    out: &mut [f32],
+    keep: Keep,
+) {
     match node {
-        Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
-        Node::Chance { cards, children } => {
-            let subs: Vec<Vec<f32>> = children
+        Node::Fold { .. } | Node::Showdown { .. } if !live => out.fill(0.0),
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
+        Node::Chance { deals, children } => {
+            let subs: Vec<Buf> = children
                 .par_iter_mut()
-                .zip(cards.par_iter())
-                .map(|(child, &c)| {
-                    let mut sub = vec![0.0; rt.len()];
-                    train(
-                        g,
-                        child,
-                        t,
-                        &g.without(t, rt, c),
-                        &g.without(1 - t, ro, c),
-                        &mut sub,
-                        iteration,
-                    );
+                .zip(deals.par_iter())
+                .map(|(child, deal)| {
+                    let c = deal.card;
+                    let mut sub = take(rt.len());
+                    let mut rt2 = take(rt.len());
+                    g.without_into(t, rt, c, &mut rt2);
+                    if live {
+                        let mut ro2 = take(ro.len());
+                        let child_live = g.without_into(1 - t, ro, c, &mut ro2);
+                        train(g, child, t, &rt2, &ro2, child_live, &mut sub, keep);
+                    } else {
+                        train(g, child, t, &rt2, ro, false, &mut sub, keep);
+                    }
                     sub
                 })
                 .collect();
-            deal_average(g, t, cards, &subs, out);
+            // a mirror's values are the dealt card's with the suits swapped,
+            // which takes the reach into it to be the same under the swap
+            out.fill(0.0);
+            for (sub, deal) in subs.iter().zip(deals) {
+                let held = g.combos[t].iter().map(|c| c.holds(deal.card));
+                for ((o, x), held) in out.iter_mut().zip(sub.iter()).zip(held) {
+                    if !held {
+                        *o += x;
+                    }
+                }
+                for &(_, swap) in &deal.mirrors {
+                    for (o, &to) in out.iter_mut().zip(&g.swaps[swap][t]) {
+                        if !g.combos[t][to as usize].holds(deal.card) {
+                            *o += sub[to as usize];
+                        }
+                    }
+                }
+            }
+            for o in out.iter_mut() {
+                *o /= g.deals;
+            }
         }
         Node::Decision {
             player,
@@ -322,60 +687,62 @@ fn train(g: &Game, node: &mut Node, t: usize, rt: &[f32], ro: &[f32], out: &mut 
             let p = *player;
             let a = children.len();
             let m = g.combos[p].len();
-            let s = regret_match(regret, a, m);
             if p == t {
-                let mut cf = vec![0.0; a * m];
-                let sums = children
-                    .iter()
-                    .any(Node::is_terminal)
-                    .then(|| g.card_sums(1 - t, ro));
+                let mut s = take(a * m);
+                regret_match(regret, a, m, &mut s);
+                let mut cf = take(a * m);
+                let mut reach = take(m);
+                if live {
+                    g.terminals(children, t, ro, &mut cf);
+                }
                 for (k, child) in children.iter_mut().enumerate() {
-                    let slot = &mut cf[k * m..(k + 1) * m];
-                    match &sums {
-                        Some(sums) if child.is_terminal() => g.terminal(child, t, ro, sums, slot),
-                        _ => train(g, child, t, &scaled(rt, &s, k), ro, slot, iteration),
+                    if !(live && child.is_terminal()) {
+                        scale_into(rt, &s, k, &mut reach);
+                        train(g, child, t, &reach, ro, live, &mut cf[k * m..(k + 1) * m], keep);
                     }
                 }
-                for h in 0..m {
-                    out[h] = (0..a).map(|k| s[k * m + h] * cf[k * m + h]).sum();
-                }
-                let ta = (iteration as f64).powf(ALPHA);
-                let keep_pos = (ta / (ta + 1.0)) as f32;
-                let keep_sum = ((iteration as f64) / (iteration as f64 + 1.0)).powf(GAMMA) as f32;
+                out[..m].fill(0.0);
                 for k in 0..a {
-                    for h in 0..m {
-                        let i = k * m + h;
-                        let r = regret[i];
-                        regret[i] = r * if r > 0.0 { keep_pos } else { 0.5 } + cf[i] - out[h];
-                        sum[i] = sum[i] * keep_sum + rt[h] * s[i];
+                    let (sk, ck) = (&s[k * m..(k + 1) * m], &cf[k * m..(k + 1) * m]);
+                    for ((o, x), y) in out.iter_mut().zip(sk).zip(ck) {
+                        *o += x * y;
+                    }
+                }
+                let out = &out[..m];
+                let (positive, negative, kept) = (keep.positive, keep.negative, keep.sum);
+                for k in 0..a {
+                    let span = k * m..(k + 1) * m;
+                    let regret = regret[span.clone()].iter_mut().zip(&cf[span.clone()]).zip(out);
+                    for ((r, c), o) in regret {
+                        *r = *r * if *r > 0.0 { positive } else { negative } + c - o;
+                    }
+                    let sum = sum[span.clone()].iter_mut().zip(&s[span]).zip(rt);
+                    for ((x, y), r) in sum {
+                        *x = *x * kept + r * y;
                     }
                 }
             } else {
                 out.fill(0.0);
-                let mut sub = vec![0.0; out.len()];
-                for (k, child) in children.iter_mut().enumerate() {
-                    let r = scaled(ro, &s, k);
-                    train(g, child, t, rt, &r, &mut sub, iteration);
-                    for (o, x) in out.iter_mut().zip(&sub) {
-                        *o += x;
+                let mut sub = take(out.len());
+                if live {
+                    let mut s = take(a * m);
+                    regret_match(regret, a, m, &mut s);
+                    let mut r = take(m);
+                    for (k, child) in children.iter_mut().enumerate() {
+                        let child_live = scale_into(ro, &s, k, &mut r);
+                        train(g, child, t, rt, &r, child_live, &mut sub, keep);
+                        for (o, x) in out.iter_mut().zip(sub.iter()) {
+                            *o += x;
+                        }
+                    }
+                } else {
+                    // the opponent's reach is all zero, and stays zero below
+                    for child in children.iter_mut() {
+                        train(g, child, t, rt, ro, false, &mut sub, keep);
                     }
                 }
             }
         }
-    }
-}
-
-fn deal_average(g: &Game, t: usize, cards: &[Card], subs: &[Vec<f32>], out: &mut [f32]) {
-    out.fill(0.0);
-    for (sub, &c) in subs.iter().zip(cards) {
-        for (h, x) in sub.iter().enumerate() {
-            if !g.combos[t][h].holds(c) {
-                out[h] += x;
-            }
-        }
-    }
-    for o in out.iter_mut() {
-        *o /= g.deals;
     }
 }
 
@@ -395,18 +762,58 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
         return;
     }
     match node {
-        Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
-        Node::Chance { cards, children } => {
-            let subs: Vec<Vec<f32>> = children
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminals(std::slice::from_ref(node), t, ro, out),
+        Node::Chance { deals, children } => {
+            // a mirror runs the dealt card's subtree with the suits swapped
+            // going in and coming out
+            let runs: Vec<(usize, Card, Option<usize>)> = deals
+                .iter()
+                .enumerate()
+                .flat_map(|(i, deal)| {
+                    let mirrors = deal
+                        .mirrors
+                        .iter()
+                        .map(move |&(card, swap)| (i, card, Some(swap)));
+                    std::iter::once((i, deal.card, None)).chain(mirrors)
+                })
+                .collect();
+            let subs: Vec<Buf> = runs
                 .par_iter()
-                .zip(cards.par_iter())
-                .map(|(child, &c)| {
-                    let mut sub = vec![0.0; out.len()];
-                    value(g, child, mode, t, &g.without(1 - t, ro, c), &mut sub);
+                .map(|&(i, _, swap)| {
+                    let mut sub = take(out.len());
+                    let mut ro2 = take(ro.len());
+                    match swap {
+                        None => {
+                            g.without_into(1 - t, ro, deals[i].card, &mut ro2);
+                            value(g, &children[i], mode, t, &ro2, &mut sub);
+                        }
+                        Some(swap) => {
+                            let mut swapped = take(ro.len());
+                            for (s, &to) in swapped.iter_mut().zip(&g.swaps[swap][1 - t]) {
+                                *s = ro[to as usize];
+                            }
+                            g.without_into(1 - t, &swapped, deals[i].card, &mut ro2);
+                            let mut back = take(out.len());
+                            value(g, &children[i], mode, t, &ro2, &mut back);
+                            for (s, &to) in sub.iter_mut().zip(&g.swaps[swap][t]) {
+                                *s = back[to as usize];
+                            }
+                        }
+                    }
                     sub
                 })
                 .collect();
-            deal_average(g, t, cards, &subs, out);
+            out.fill(0.0);
+            for (sub, &(_, card, _)) in subs.iter().zip(&runs) {
+                for (h, x) in sub.iter().enumerate() {
+                    if !g.combos[t][h].holds(card) {
+                        out[h] += x;
+                    }
+                }
+            }
+            for o in out.iter_mut() {
+                *o /= g.deals;
+            }
         }
         Node::Decision {
             player,
@@ -423,22 +830,22 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                 average(sum, a, m)
             };
             let n = out.len();
-            let mut sub = vec![0.0; n];
+            let mut sub = take(n);
             if p == t {
                 out.fill(if mode == Mode::Best {
                     f32::NEG_INFINITY
                 } else {
                     0.0
                 });
-                let sums = children
-                    .iter()
-                    .any(Node::is_terminal)
-                    .then(|| g.card_sums(1 - t, ro));
+                let mut ends = take(a * n);
+                g.terminals(children, t, ro, &mut ends);
                 for (k, child) in children.iter().enumerate() {
-                    match &sums {
-                        Some(sums) if child.is_terminal() => g.terminal(child, t, ro, sums, &mut sub),
-                        _ => value(g, child, mode, t, ro, &mut sub),
-                    }
+                    let sub = if child.is_terminal() {
+                        &ends[k * n..(k + 1) * n]
+                    } else {
+                        value(g, child, mode, t, ro, &mut sub);
+                        &sub[..]
+                    };
                     for h in 0..n {
                         out[h] = match mode {
                             Mode::Best => out[h].max(sub[h]),
@@ -450,7 +857,7 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                 out.fill(0.0);
                 for (k, child) in children.iter().enumerate() {
                     value(g, child, mode, t, &scaled(ro, &s, k), &mut sub);
-                    for (o, x) in out.iter_mut().zip(&sub) {
+                    for (o, x) in out.iter_mut().zip(sub.iter()) {
                         *o += x;
                     }
                 }
@@ -644,7 +1051,8 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         return Err("a turn spot needs a turn menu".into());
     }
     let game = Game::new(spot, &board)?;
-    let mut builder = Builder::new(spot, board, [game.combos[0].len(), game.combos[1].len()]);
+    let sizes = [game.combos[0].len(), game.combos[1].len()];
+    let mut builder = Builder::new(spot, board.len() == 5, sizes, game.river.clone());
     let mut root = builder.build();
     if builder.over_budget {
         return Err(format!(
@@ -661,7 +1069,16 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
     for it in 1..=spot.max_iterations {
         for t in 0..2 {
             let mut out = vec![0.0; roots[t].len()];
-            train(&game, &mut root, t, &roots[t], &roots[1 - t], &mut out, it);
+            train(
+                &game,
+                &mut root,
+                t,
+                &roots[t],
+                &roots[1 - t],
+                true,
+                &mut out,
+                Keep::at(it),
+            );
         }
         iterations = it;
         let late = spot

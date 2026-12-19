@@ -134,6 +134,10 @@ pub struct Spot {
     /// Refuse a tree whose regrets and strategy sums would need more memory.
     #[serde(default = "default_memory")]
     pub max_memory_mb: usize,
+    /// Whether river cards that differ only by a swap of two suits, which
+    /// the board and both ranges allow, share one subtree.
+    #[serde(default = "yes")]
+    pub isomorphism: bool,
     /// Decision nodes to report, each a line of actions from the root such as
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]

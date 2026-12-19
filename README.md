@@ -1,22 +1,74 @@
 # chop-solver
 
-A heads-up no-limit hold'em solver for turn and river spots, using
-Discounted CFR (Brown and Sandholm 2019) with an exact best response for
-exploitability.
+[![crates.io](https://img.shields.io/crates/v/chop-solver.svg)](https://crates.io/crates/chop-solver)
+[![docs.rs](https://img.shields.io/docsrs/chop-solver)](https://docs.rs/chop-solver)
+[![CI](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml)
 
-It takes poker inputs only: a board, two weighted ranges, the pot, the
-effective stack, a bet menu and a stop rule. It returns strategies,
-per-action EVs, reach and exploitability for the nodes asked for.
+A heads-up no-limit hold'em solver for turn and river spots, written in
+Rust. It uses Discounted CFR (Brown and Sandholm 2019) and measures
+exploitability with an exact best response.
 
-## Usage
+You give it a board, two weighted ranges, the pot, the effective stack, a
+bet menu and a stop rule. It returns the average strategy, per-action EVs
+and reach for every combo at the decisions you ask about, along with the
+solve's exploitability.
+
+It powers the on-demand solves in [Chop](https://github.com/Dacello/chop_poker),
+a GTO poker trainer, but takes poker inputs only and has nothing specific to
+that app.
+
+## Scope
+
+- Heads-up only, two players.
+- Turn and river spots. A turn spot deals every river card. Flop and
+  preflop spots are not supported.
+- The whole tree is held in memory, so wide ranges with many bet sizes on
+  the turn need more memory and time. `max_memory_mb` guards against trees
+  that are too large.
+
+## Install
+
+The command-line tool:
 
 ```sh
-cargo build --release
-./target/release/chop-solver solve spot.json --threads 2
+cargo install chop-solver
 ```
 
-A spot is JSON. Amounts are chips, the out-of-position player acts first,
-and `stack` is what each player has behind at the start of the street.
+As a library:
+
+```sh
+cargo add chop-solver
+```
+
+The minimum supported Rust version is in `rust-version` in `Cargo.toml`.
+
+## Command line
+
+```sh
+chop-solver solve spot.json --threads 2
+```
+
+It reads one spot from a JSON file and prints the solution as JSON on
+stdout. Errors go to stderr with a non-zero exit code. `--threads` overrides
+the spot's `threads` field.
+
+A river spot:
+
+```json
+{
+  "board": "Qs 9h 4d 2c 7s",
+  "oop_range": "AQ,KQs,99,44:0.5",
+  "ip_range": "QJs,TT,88,AJs",
+  "pot": 10,
+  "stack": 30,
+  "river": {"bet": [66], "raise": [300]},
+  "target_exploitability": 0.3,
+  "max_iterations": 2000,
+  "lines": [[], ["check", "bet:6.6"]]
+}
+```
+
+A turn spot has a four-card board and a `turn` menu as well:
 
 ```json
 {
@@ -29,36 +81,165 @@ and `stack` is what each player has behind at the start of the street.
   "river": {"bet": [66], "raise": [300]},
   "target_exploitability": 0.3,
   "max_iterations": 2000,
-  "lines": [[], ["check", "bet:6.6"]]
+  "lines": [[]]
 }
 ```
 
-- `bet` sizes are percents of the pot, `raise` sizes percents of the pot
-  after calling. `bet_chips` adds exact sizes. An all-in is offered unless
-  `"allin": false`, and any bet over `allin_threshold` (default 0.95) of
-  the stack becomes one. `raise_cap` (default 3) limits raises per street.
-- The solve stops at `target_exploitability`, a percent of the pot, at
-  `max_iterations`, or after `max_seconds`; `stopped` in the output says
-  which. A tree whose regrets would need more than `max_memory_mb`
-  (default 1024) is refused before solving, as is malformed input.
-- On a turn board where two suits can be swapped without changing the
-  board or either range, river cards that differ only by that swap share
-  one subtree. `"isomorphism": false` turns this off.
-- Each entry in `lines` names a decision by the actions that lead to it.
-  The output gives, for every combo there, its reach, the average strategy
-  and each action's EV.
+## Library
 
-## Checks
+```rust
+use chop_solver::{solve::solve, spot::Spot};
 
-`cargo test --release -- --include-ignored` runs the unit tests, a toy game
-with a known equilibrium, and 60 turn and river spots in `bench/`, where
-each top action is checked against GTOpen's.
+let spot: Spot = serde_json::from_str(r#"{
+    "board": "Qs 9h 4d 2c 7s",
+    "oop_range": "AQ,KQs,99", "ip_range": "QJs,TT,AJs",
+    "pot": 10, "stack": 30,
+    "river": {"bet": [66]},
+    "target_exploitability": 0.5, "max_iterations": 1000,
+    "lines": [[]]
+}"#)?;
 
-## Ground rules
+let solution = solve(&spot)?;
+println!("{:?} after {} iterations", solution.stopped, solution.iterations);
+```
 
-- Written from the papers. No code from TexasSolver, b-inary's
-  postflop-solver or any other AGPL or unlicensed solver.
-- Nothing specific to one app: no positions, curricula or spot keys.
+`solve` runs on the current [rayon](https://docs.rs/rayon) thread pool and
+does not read `spot.threads`. To cap threads, run it inside your own pool:
+
+```rust
+let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+let solution = pool.install(|| solve(&spot))?;
+```
+
+Errors are plain `String`s describing what was wrong with the input.
+
+## Spot reference
+
+Amounts are chips in any unit, usually big blinds. The out-of-position
+player (OOP) acts first. `pot` and `stack` are the pot and what each player
+has behind at the start of the street.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `board` | yes | Four cards for a turn spot, five for a river spot, like `"Qs 9h 4d 2c"`. |
+| `oop_range`, `ip_range` | yes | Weighted ranges, see below. |
+| `pot` | yes | Pot at the start of the street. |
+| `stack` | yes | Effective stack behind at the start of the street. |
+| `turn` | turn spots | Bet menu for the turn. |
+| `river` | yes | Bet menu for the river. |
+| `target_exploitability` | yes | Stop once exploitability is at or under this percent of the pot. |
+| `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
+| `max_seconds` | no | Stop after this many seconds. |
+| `threads` | no | Threads for the CLI. Default 2. |
+| `allin_threshold` | no | A bet or raise that puts in at least this share of the stack becomes an all-in. Default 0.95. |
+| `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
+| `max_memory_mb` | no | Refuse trees that would need more memory than this. Default 1024. |
+| `isomorphism` | no | On a turn board where two suits can be swapped without changing the board or either range, river cards that differ only by that swap share one subtree. Default `true`. |
+| `lines` | no | Decisions to report, see below. |
+
+A bet menu:
+
+| Field | Meaning |
+|---|---|
+| `bet` | Bet sizes as percents of the pot. |
+| `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
+| `raise` | Raise sizes as percents of the pot after calling. |
+| `allin` | Whether an all-in is always offered. Default `true`. |
+
+Input that is malformed or would build an unreasonable tree is refused
+before solving.
+
+### Ranges
+
+A range is a comma-separated list of hands, each with an optional weight
+after a colon (default 1):
+
+- `QQ` is every pair of queens.
+- `AKs` is the suited combos, `AKo` the offsuit ones, `AK` both.
+- `AhKh` is one exact combo.
+- `44:0.5` gives each combo of fours a weight of 0.5.
+
+Combos that hold a board card are dropped. When two entries name the same
+combo, the later weight wins.
+
+### Lines
+
+Each entry in `lines` names one decision by the actions that lead to it
+from the start of the street. `[]` is the first decision. Steps are
+`check`, `call`, `fold`, `allin`, `bet:X` and `raise:X`, where `X` is the
+amount in chips and picks the nearest size offered. Lines stay on the
+spot's own street: on a turn spot they can't go past the river card.
+
+## Output
+
+```json
+{
+  "stopped": "target",
+  "iterations": 30,
+  "exploitability_pct": 0.1005,
+  "seconds": 0.0002,
+  "tree_nodes": 21,
+  "nodes": [
+    {
+      "line": [],
+      "player": 0,
+      "actions": [
+        {"kind": "check", "amount": 0.0},
+        {"kind": "bet", "amount": 6.6},
+        {"kind": "all_in", "amount": 30.0}
+      ],
+      "opponent_reach": 1.0,
+      "combos": [
+        {
+          "cards": "4h4c",
+          "weight": 0.5,
+          "reach": 0.5,
+          "strategy": [0.45, 0.406, 0.144],
+          "ev": [10.02, 10.018, 10.006]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `stopped` is `target`, `iterations` or `deadline`.
+- `exploitability_pct` is a percent of the starting pot.
+- Each node lists its `actions`. An action's `amount` is what the player has
+  put in on the street once it's taken, so a raise's amount is the
+  raise-to.
+- `player` is 0 for OOP and 1 for IP. `opponent_reach` is the share of the
+  opponent's range weight that reaches the node.
+- For each combo, `strategy` and `ev` follow the order of `actions`. EVs are
+  chips from the start of the spot, with both players on their average
+  strategies afterwards, and `null` when no opponent combo reaches the node.
+
+## Accuracy
+
+`bench/` holds 60 turn and river spots solved with GTOpen. The ignored tests
+in `tests/bench.rs` solve each one and check that every top action matches
+GTOpen's. `tests/known_games.rs` checks toy games whose equilibrium is known
+in closed form.
+
+## Development
+
+```sh
+cargo build --release
+RAYON_NUM_THREADS=2 cargo test --release                       # unit and toy-game tests
+RAYON_NUM_THREADS=2 cargo test --release -- --include-ignored  # plus the 60 bench spots
+cargo fmt --check
+cargo clippy --release --all-targets -- -D warnings
+```
+
+Always test in release mode; debug builds are too slow for the solver
+tests. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## References
+
+- Noam Brown and Tuomas Sandholm, "Solving Imperfect-Information Games via
+  Discounted Regret Minimization", AAAI 2019.
+- Martin Zinkevich et al., "Regret Minimization in Games with Incomplete
+  Information", NeurIPS 2007.
 
 ## License
 

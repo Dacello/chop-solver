@@ -2,6 +2,24 @@
 //!
 //! Give it a [`spot::Spot`] and [`solve::solve`] returns the strategies, EVs
 //! and reach for the decisions asked for, with the solve's exploitability.
+//!
+//! ```
+//! use chop_solver::{solve::solve, spot::Spot};
+//!
+//! let spot: Spot = serde_json::from_str(r#"{
+//!     "board": "Qs 9h 4d 2c 7s",
+//!     "oop_range": "AQ,KQs,99", "ip_range": "QJs,TT,AJs",
+//!     "pot": 10, "stack": 30,
+//!     "river": {"bet": [66]},
+//!     "target_exploitability": 0.5, "max_iterations": 1000,
+//!     "lines": [[]]
+//! }"#).unwrap();
+//!
+//! // `solve` runs on the current rayon pool; install one to cap threads.
+//! let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+//! let solution = pool.install(|| solve(&spot)).unwrap();
+//! assert_eq!(solution.nodes[0].line, Vec::<String>::new());
+//! ```
 
 pub mod cards;
 pub mod eval;

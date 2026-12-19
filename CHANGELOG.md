@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (2026-12-18)
+## 0.4.0 (2026-12-18)
 
 - Flop spots: a three-card board with `flop`, `turn` and `river` menus deals
   every turn and river card, sharing subtrees between cards that differ by a
@@ -9,6 +9,12 @@
   the flop's aggressor.
 - `chop-solver estimate` and `solve::estimate` size a spot's tree, memory
   and time per iteration without building it.
+- `max_memory_mb` now limits the whole tree (cells, nodes and showdown
+  tables), not just regrets and strategy sums, so a spot near its limit may
+  now be refused. Accepted spots solve exactly as before.
+
+## 0.3.0 (2026-12-18)
+
 - `raise_chips` in a bet menu adds raises to exact amounts in chips.
 - Range shorthand: `22+`, `A2s+`, and spans such as `TT-77`, `KTo-K8o`,
   `K9s-K6s` and `AK-AQ`.

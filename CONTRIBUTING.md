@@ -45,10 +45,13 @@ through a pull request that passes CI and is approved by a code owner.
 
 ## Releases
 
-The version in `Cargo.toml` follows semver. Any change that moves solve
-results bumps at least the minor version while the crate is below 1.0,
-because downstream caches key solves by crate version. A release is tagged
-`vX.Y.Z` on `main` and published with `cargo publish`.
+The version in `Cargo.toml` follows semver. While the crate is below 1.0,
+bump the patch version for fixes and for additions that keep every existing
+input valid and the Rust API compatible, and the minor version for anything
+that breaks either. Every release can move solve results, and downstream
+caches key solves by crate version, so say in the changelog whether results
+move. A release is tagged `vX.Y.Z` on `main` and published with
+`cargo publish`.
 
 ## License
 

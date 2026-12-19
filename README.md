@@ -135,6 +135,7 @@ has behind at the start of the street.
 | `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
 | `max_memory_mb` | no | Refuse trees that would need more memory than this. Default 1024. |
 | `isomorphism` | no | On a turn board where two suits can be swapped without changing the board or either range, river cards that differ only by that swap share one subtree. Default `true`. |
+| `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
 | `lines` | no | Decisions to report, see below. |
 
 A bet menu:
@@ -160,6 +161,11 @@ after a colon (default 1):
 - `QQ` is every pair of queens.
 - `AKs` is the suited combos, `AKo` the offsuit ones, `AK` both.
 - `AhKh` is one exact combo.
+- `22+` is every pair from twos up. `A2s+` is `A2s` up to `AKs`: the
+  lower card climbs to one below the top card.
+- `TT-77`, `KTo-K8o`, `K9s-K6s` and `AK-AQ` include both ends, in either
+  order. A span joins two pairs, or two hands with the same top card and
+  suffix (or both without one).
 - `44:0.5` gives each combo of fours a weight of 0.5.
 
 Combos that hold a board card are dropped. When two entries name the same

@@ -2,6 +2,8 @@
 
 use serde::Deserialize;
 
+use crate::cells::Storage;
+
 /// Bet sizes for one street.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Menu {
@@ -158,6 +160,9 @@ pub struct Spot {
     /// the board and both ranges allow, share one subtree.
     #[serde(default = "yes")]
     pub isomorphism: bool,
+    /// How regrets and strategy sums are stored.
+    #[serde(default)]
+    pub storage: Storage,
     /// Decision nodes to report, each a line of actions from the root such as
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]

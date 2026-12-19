@@ -14,6 +14,10 @@ pub struct Menu {
     /// Raises as a percent of the pot after calling.
     #[serde(default)]
     pub raise: Vec<f32>,
+    /// Extra raises in chips, each the amount raised to on this street, like
+    /// the exact raise a player faced.
+    #[serde(default)]
+    pub raise_chips: Vec<f32>,
     /// Whether an all-in is always offered.
     #[serde(default = "yes")]
     pub allin: bool,
@@ -48,7 +52,9 @@ const MAX_LINES: usize = 64;
 
 impl Menu {
     fn validate(&self, street: &str) -> Result<(), String> {
-        if self.bet.len() + self.bet_chips.len() > MAX_SIZES || self.raise.len() > MAX_SIZES {
+        if self.bet.len() + self.bet_chips.len() > MAX_SIZES
+            || self.raise.len() + self.raise_chips.len() > MAX_SIZES
+        {
             return Err(format!(
                 "the {street} menu has more than {MAX_SIZES} sizes of one kind"
             ));
@@ -61,6 +67,9 @@ impl Menu {
         }
         if self.bet_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
             return Err(format!("{street} bet_chips must be positive"));
+        }
+        if self.raise_chips.iter().any(|c| !c.is_finite() || *c <= 0.0) {
+            return Err(format!("{street} raise_chips must be positive"));
         }
         Ok(())
     }

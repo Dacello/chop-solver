@@ -199,6 +199,11 @@ impl<'a> Builder<'a> {
                 for pct in &menu.raise {
                     push(&mut out, Kind::Raise, facing + pct / 100.0 * after_call);
                 }
+                for to in &menu.raise_chips {
+                    if *to > s.street[o] + SAME {
+                        push(&mut out, Kind::Raise, to - s.street[p]);
+                    }
+                }
                 if menu.allin {
                     push(&mut out, Kind::AllIn, behind);
                 }
@@ -367,6 +372,28 @@ mod tests {
         assert_eq!(
             actions.iter().map(|a| a.kind).collect::<Vec<_>>(),
             vec![Kind::Fold, Kind::Call]
+        );
+    }
+
+    #[test]
+    fn raise_chips_raise_to_an_exact_amount() {
+        let mut s = spot(10_000.0);
+        s.river.bet = vec![50.0];
+        s.river.raise = vec![300.0];
+        s.river.raise_chips = vec![4.0, 15.0, 65.0];
+        s.river.allin = false;
+        let root = Builder::new(&s, true, [1, 1], Vec::new()).build();
+        let Node::Decision { children, .. } = root else {
+            unreachable!()
+        };
+        let Node::Decision { actions, .. } = &children[1] else {
+            unreachable!()
+        };
+        // facing a bet of 5: the 300% raise to 65, then 15; 4 is below the bet
+        // and 65 is a duplicate
+        assert_eq!(
+            actions.iter().map(|a| a.amount).collect::<Vec<_>>(),
+            vec![0.0, 5.0, 65.0, 15.0]
         );
     }
 }

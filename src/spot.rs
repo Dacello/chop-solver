@@ -86,6 +86,9 @@ impl Spot {
         if !(self.stack.is_finite() && self.stack >= 0.0 && self.stack <= MAX_CHIPS) {
             return Err(format!("stack must be between 0 and {MAX_CHIPS}"));
         }
+        if let Some(flop) = &self.flop {
+            flop.validate("flop")?;
+        }
         if let Some(turn) = &self.turn {
             turn.validate("turn")?;
         }
@@ -112,11 +115,12 @@ impl Spot {
     }
 }
 
-/// A heads-up spot at the start of the turn or the river. The out-of-position
+/// A heads-up spot at the start of the flop, the turn or the river. The out-of-position
 /// player acts first. Amounts are in chips (any unit, usually big blinds).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Spot {
-    /// Four cards for a turn spot, five for a river spot.
+    /// Three cards for a flop spot, four for a turn spot, five for a river
+    /// spot.
     pub board: String,
     pub oop_range: String,
     pub ip_range: String,
@@ -124,7 +128,9 @@ pub struct Spot {
     pub pot: f32,
     /// Chips each player has behind at the start of the street.
     pub stack: f32,
-    /// Sizes on the turn. Required for a turn spot.
+    /// Sizes on the flop. Required for a flop spot.
+    pub flop: Option<Menu>,
+    /// Sizes on the turn. Required for a flop or turn spot.
     pub turn: Option<Menu>,
     pub river: Menu,
     /// A bet or raise that would put in at least this share of the chips the

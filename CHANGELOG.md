@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `turn_ip` and `river_ip` give the in-position player its own menus, and a
+  river menu's `donk` sizes apply when the out-of-position player leads into
+  the turn's aggressor.
+
 ## 0.2.0 (2026-12-18)
 
 - About 2.7x faster on deep-stacked turn spots.

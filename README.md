@@ -127,6 +127,7 @@ has behind at the start of the street.
 | `stack` | yes | Effective stack behind at the start of the street. |
 | `turn` | turn spots | Bet menu for the turn. |
 | `river` | yes | Bet menu for the river. |
+| `turn_ip`, `river_ip` | no | The in-position player's menus, when they differ. `turn` and `river` then apply to the out-of-position player only. |
 | `target_exploitability` | yes | Stop once exploitability is at or under this percent of the pot. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
 | `max_seconds` | no | Stop after this many seconds. |
@@ -144,6 +145,7 @@ A bet menu:
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
 | `raise` | Raise sizes as percents of the pot after calling. |
+| `donk` | River menu of a turn spot only: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the turn, in place of `bet`. |
 | `allin` | Whether an all-in is always offered. Default `true`. |
 
 Input that is malformed or would build an unreasonable tree is refused

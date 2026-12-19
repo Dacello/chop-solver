@@ -76,6 +76,10 @@ struct State {
     total: [f32; 2],
     player: usize,
     raises: u32,
+    /// Who last bet or raised on this street.
+    aggressor: Option<usize>,
+    /// Who last bet or raised on the turn, once on the river of a turn spot.
+    turn_aggressor: Option<usize>,
 }
 
 pub struct Builder<'a> {
@@ -123,14 +127,22 @@ impl<'a> Builder<'a> {
             total: [0.0; 2],
             player: 0,
             raises: 0,
+            aggressor: None,
+            turn_aggressor: None,
         })
     }
 
-    fn menu(&self, river: bool) -> &Menu {
-        if river {
-            &self.spot.river
+    fn menu(&self, river: bool, player: usize) -> &Menu {
+        let (oop, ip) = if river {
+            (Some(&self.spot.river), self.spot.river_ip.as_ref())
         } else {
-            self.spot.turn.as_ref().expect("a turn spot needs a turn menu")
+            (self.spot.turn.as_ref(), self.spot.turn_ip.as_ref())
+        };
+        let oop = oop.expect("a turn spot needs a turn menu");
+        if player == 1 {
+            ip.unwrap_or(oop)
+        } else {
+            oop
         }
     }
 
@@ -145,7 +157,7 @@ impl<'a> Builder<'a> {
     fn actions(&self, s: &State) -> Vec<Action> {
         let p = s.player;
         let o = 1 - p;
-        let menu = self.menu(s.river);
+        let menu = self.menu(s.river, p);
         let behind = self.behind(s, p);
         let facing = s.street[o] - s.street[p];
         let mut out: Vec<Action> = Vec::new();
@@ -173,7 +185,11 @@ impl<'a> Builder<'a> {
             });
             if behind > SAME {
                 let pot = self.pot(s);
-                for pct in &menu.bet {
+                let bets = match &menu.donk {
+                    Some(donk) if p == 0 && s.turn_aggressor == Some(1) => donk,
+                    _ => &menu.bet,
+                };
+                for pct in bets {
                     push(&mut out, Kind::Bet, pct / 100.0 * pot);
                 }
                 for chips in &menu.bet_chips {
@@ -255,6 +271,7 @@ impl<'a> Builder<'a> {
                 if s.street[o] > s.street[p] {
                     next.raises += 1;
                 }
+                next.aggressor = Some(p);
                 next.player = o;
                 self.decision(next)
             }
@@ -289,6 +306,8 @@ impl<'a> Builder<'a> {
                         total: s.total,
                         player: 0,
                         raises: 0,
+                        aggressor: None,
+                        turn_aggressor: s.aggressor,
                     })
                 }
             })
@@ -368,5 +387,60 @@ mod tests {
             actions.iter().map(|a| a.kind).collect::<Vec<_>>(),
             vec![Kind::Fold, Kind::Call]
         );
+    }
+
+    fn amounts(node: &Node) -> Vec<f32> {
+        match node {
+            Node::Decision { actions, .. } => actions.iter().map(|a| a.amount).collect(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn child(node: &Node, i: usize) -> &Node {
+        match node {
+            Node::Decision { children, .. } | Node::Chance { children, .. } => &children[i],
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn each_player_gets_its_own_menu_and_donks_use_donk_sizes() {
+        let s: Spot = serde_json::from_str(
+            r#"{"board":"Ah Kd 7c 2s","oop_range":"QQ","ip_range":"JJ","pot":10,"stack":1000,
+                "turn":{"bet":[50],"allin":false},
+                "turn_ip":{"bet":[100],"allin":false},
+                "river":{"bet":[50],"donk":[25],"allin":false},
+                "target_exploitability":0.1,"max_iterations":10}"#,
+        )
+        .unwrap();
+        s.validate().unwrap();
+        let deal = Deal {
+            card: crate::cards::parse_card("3h").unwrap(),
+            mirrors: Vec::new(),
+        };
+        let root = Builder::new(&s, false, [1, 1], vec![deal]).build();
+        assert_eq!(amounts(&root), vec![0.0, 5.0]);
+        let ip = child(&root, 0);
+        assert_eq!(amounts(ip), vec![0.0, 10.0]);
+        // IP bets the turn, OOP calls: OOP leads the river with the donk size
+        let donk = child(child(child(ip, 1), 1), 0);
+        assert_eq!(amounts(donk), vec![0.0, 7.5]);
+        // OOP bets the turn, IP calls: the river uses the usual bet sizes
+        let lead = child(child(child(&root, 1), 1), 0);
+        assert_eq!(amounts(lead), vec![0.0, 10.0]);
+        // check, check: no turn aggressor, so no donk
+        let checked = child(child(ip, 0), 0);
+        assert_eq!(amounts(checked), vec![0.0, 5.0]);
+    }
+
+    #[test]
+    fn donk_sizes_belong_on_the_river_menu() {
+        let mut s = spot(100.0);
+        s.turn = Some(s.river.clone());
+        s.turn.as_mut().unwrap().donk = Some(vec![25.0]);
+        assert!(s.validate().is_err());
+        s.turn = None;
+        s.turn_ip = Some(s.river.clone());
+        assert!(s.validate().is_err());
     }
 }

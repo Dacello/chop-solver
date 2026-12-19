@@ -127,6 +127,7 @@ has behind at the start of the street.
 | `stack` | yes | Effective stack behind at the start of the street. |
 | `turn` | turn spots | Bet menu for the turn. |
 | `river` | yes | Bet menu for the river. |
+| `turn_ip`, `river_ip` | no | The in-position player's menus, when they differ. `turn` and `river` then apply to the out-of-position player only. |
 | `target_exploitability` | yes | Stop once exploitability is at or under this percent of the pot. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
 | `max_seconds` | no | Stop after this many seconds. |
@@ -145,6 +146,7 @@ A bet menu:
 | `bet` | Bet sizes as percents of the pot. |
 | `bet_chips` | Extra bet sizes in chips, for an exact size such as a bet the player faced. |
 | `raise` | Raise sizes as percents of the pot after calling. |
+| `donk` | River menu of a turn spot only, refused on a river spot: bet sizes as percents of the pot for the out-of-position player leading into the player who last bet or raised the turn, in place of `bet`. |
 | `raise_chips` | Extra raises in chips, each the amount raised to on the street, for an exact size such as a raise the player faced. A size below a legal min-raise is skipped unless it is all-in. |
 | `raise_x` | Raises as multiples of the opponent's bet or raise: `2.5` raises to 2.5 times what the opponent has put in on the street. Each must be more than 1, and a raise below a legal min-raise is skipped unless it is all-in. |
 | `bet_geometric` | Whether to offer the bet that, made at the same share of the pot on every street left, gets the shorter stack all in by the river. Default `false`. |

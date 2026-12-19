@@ -9,8 +9,8 @@ pub enum Storage {
     /// 32-bit floats.
     #[default]
     F32,
-    /// 16-bit integers with one scale per node: half the memory, a little
-    /// slower, and slightly less precise.
+    /// 16-bit integers with a scale per combo: a little over half the
+    /// memory, a little slower, and slightly less precise.
     I16,
 }
 

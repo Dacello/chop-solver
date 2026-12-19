@@ -1,0 +1,14 @@
+# Changelog
+
+## Unreleased (0.2.0)
+
+- About 2.7x faster on deep-stacked turn spots.
+- River cards that differ only by a suit swap the board and both ranges
+  allow now share one subtree. `"isomorphism": false` turns this off.
+- Strategy sums are discounted with gamma 3, which moves results slightly.
+- Requires Rust 1.88.
+
+## 0.1.0
+
+- First release: DCFR turn and river solver with exact best response, JSON
+  spots and solutions, and the `chop-solver` command-line tool.

@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+- `raise_chips` in a bet menu adds raises to exact amounts in chips.
+- Range shorthand: `22+`, `A2s+`, and spans such as `TT-77`, `KTo-K8o`,
+  `K9s-K6s` and `AK-AQ`.
 - `"storage": "i16"` keeps regrets and strategy sums in 16 bits, for
-  about half the memory. The default stays `"f32"`, and its results are
+  a little over half the memory. The default stays `"f32"`, and its results are
   unchanged.
 
 ## 0.2.0 (2026-12-18)

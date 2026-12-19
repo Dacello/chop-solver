@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `raise_chips` in a bet menu adds raises to exact amounts in chips.
 - `turn_ip` and `river_ip` give the in-position player its own menus, and a
   river menu's `donk` sizes apply when the out-of-position player leads into
   the turn's aggressor.

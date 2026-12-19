@@ -1,0 +1,365 @@
+{
+ "source": "GTOpen 6fb2830, same menu, 0.1% river / 0.3% turn",
+ "spots": [
+  {
+   "spot": "00-river.json",
+   "hero": "3d3c",
+   "top": "call",
+   "share": 1.0
+  },
+  {
+   "spot": "01-river.json",
+   "hero": "6dJd",
+   "top": "bet:0.66",
+   "share": 0.869
+  },
+  {
+   "spot": "02-river.json",
+   "hero": "Js4s",
+   "top": "bet:0.66",
+   "share": 0.946
+  },
+  {
+   "spot": "03-river.json",
+   "hero": "5c9c",
+   "top": "all_in",
+   "share": 0.996
+  },
+  {
+   "spot": "04-river.json",
+   "hero": "QhKs",
+   "top": "check",
+   "share": 0.441
+  },
+  {
+   "spot": "05-river.json",
+   "hero": "AdAs",
+   "top": "call",
+   "share": 0.999
+  },
+  {
+   "spot": "06-river.json",
+   "hero": "2hAd",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "07-river.json",
+   "hero": "AsTh",
+   "top": "fold",
+   "share": 0.594
+  },
+  {
+   "spot": "08-river.json",
+   "hero": "5cKc",
+   "top": "check",
+   "share": 1.0
+  },
+  {
+   "spot": "09-river.json",
+   "hero": "2h5h",
+   "top": "bet:0.66",
+   "share": 0.899
+  },
+  {
+   "spot": "10-river.json",
+   "hero": "2h6h",
+   "top": "all_in",
+   "share": 0.963
+  },
+  {
+   "spot": "11-river.json",
+   "hero": "6h8s",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "12-river.json",
+   "hero": "3cAd",
+   "top": "fold",
+   "share": 0.54
+  },
+  {
+   "spot": "13-river.json",
+   "hero": "2d5d",
+   "top": "bet:0.33",
+   "share": 0.622
+  },
+  {
+   "spot": "14-river.json",
+   "hero": "Qd2h",
+   "top": "check",
+   "share": 1.0
+  },
+  {
+   "spot": "15-river.json",
+   "hero": "AsAd",
+   "top": "call",
+   "share": 0.995
+  },
+  {
+   "spot": "16-river.json",
+   "hero": "QhKs",
+   "top": "all_in",
+   "share": 1.0
+  },
+  {
+   "spot": "17-river.json",
+   "hero": "4d2d",
+   "top": "fold",
+   "share": 0.992
+  },
+  {
+   "spot": "18-river.json",
+   "hero": "QcQh",
+   "top": "call",
+   "share": 0.999
+  },
+  {
+   "spot": "19-river.json",
+   "hero": "9hTh",
+   "top": "all_in",
+   "share": 0.987
+  },
+  {
+   "spot": "20-river.json",
+   "hero": "Qd8h",
+   "top": "call",
+   "share": 0.64
+  },
+  {
+   "spot": "21-river.json",
+   "hero": "6cTc",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "22-river.json",
+   "hero": "2dTh",
+   "top": "bet:0.33",
+   "share": 0.971
+  },
+  {
+   "spot": "23-river.json",
+   "hero": "TdQd",
+   "top": "bet:0.66",
+   "share": 0.463
+  },
+  {
+   "spot": "24-river.json",
+   "hero": "KcTh",
+   "top": "call",
+   "share": 0.999
+  },
+  {
+   "spot": "25-river.json",
+   "hero": "4d3c",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "26-river.json",
+   "hero": "Kd9d",
+   "top": "bet:0.66",
+   "share": 0.883
+  },
+  {
+   "spot": "27-river.json",
+   "hero": "Ts5d",
+   "top": "call",
+   "share": 0.845
+  },
+  {
+   "spot": "28-river.json",
+   "hero": "QcJd",
+   "top": "fold",
+   "share": 0.704
+  },
+  {
+   "spot": "29-river.json",
+   "hero": "AhAs",
+   "top": "check",
+   "share": 0.98
+  },
+  {
+   "spot": "30-river.json",
+   "hero": "2dAs",
+   "top": "call",
+   "share": 1.0
+  },
+  {
+   "spot": "31-river.json",
+   "hero": "7s9s",
+   "top": "bet:1.5",
+   "share": 0.313
+  },
+  {
+   "spot": "32-river.json",
+   "hero": "AhAd",
+   "top": "call",
+   "share": 0.836
+  },
+  {
+   "spot": "33-river.json",
+   "hero": "AdKh",
+   "top": "check",
+   "share": 1.0
+  },
+  {
+   "spot": "34-river.json",
+   "hero": "2c8c",
+   "top": "all_in",
+   "share": 1.0
+  },
+  {
+   "spot": "35-river.json",
+   "hero": "9h3h",
+   "top": "all_in",
+   "share": 1.0
+  },
+  {
+   "spot": "36-river.json",
+   "hero": "7s3s",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "37-river.json",
+   "hero": "2c6d",
+   "top": "check",
+   "share": 1.0
+  },
+  {
+   "spot": "38-river.json",
+   "hero": "2h6c",
+   "top": "bet:0.66",
+   "share": 0.963
+  },
+  {
+   "spot": "39-river.json",
+   "hero": "6d6h",
+   "top": "check",
+   "share": 0.994
+  },
+  {
+   "spot": "40-turn.json",
+   "hero": "4d5d",
+   "top": "all_in",
+   "share": 0.999
+  },
+  {
+   "spot": "41-turn.json",
+   "hero": "AhAd",
+   "top": "bet:0.33",
+   "share": 0.934
+  },
+  {
+   "spot": "42-turn.json",
+   "hero": "Qh6d",
+   "top": "fold",
+   "share": 0.993
+  },
+  {
+   "spot": "43-turn.json",
+   "hero": "QcTd",
+   "top": "bet:0.33",
+   "share": 0.883
+  },
+  {
+   "spot": "44-turn.json",
+   "hero": "8c9s",
+   "top": "call",
+   "share": 0.827
+  },
+  {
+   "spot": "45-turn.json",
+   "hero": "8h3d",
+   "top": "fold",
+   "share": 0.993
+  },
+  {
+   "spot": "46-turn.json",
+   "hero": "KdQh",
+   "top": "bet:0.33",
+   "share": 0.495
+  },
+  {
+   "spot": "47-turn.json",
+   "hero": "6c7c",
+   "top": "call",
+   "share": 1.0
+  },
+  {
+   "spot": "48-turn.json",
+   "hero": "6sQc",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "49-turn.json",
+   "hero": "5s8s",
+   "top": "fold",
+   "share": 0.996
+  },
+  {
+   "spot": "50-turn.json",
+   "hero": "5s9s",
+   "top": "call",
+   "share": 1.0
+  },
+  {
+   "spot": "51-turn.json",
+   "hero": "TcKd",
+   "top": "call",
+   "share": 0.766
+  },
+  {
+   "spot": "52-turn.json",
+   "hero": "AcAh",
+   "top": "call",
+   "share": 0.877
+  },
+  {
+   "spot": "53-turn.json",
+   "hero": "Jd7c",
+   "top": "fold",
+   "share": 0.999
+  },
+  {
+   "spot": "54-turn.json",
+   "hero": "2s6c",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "55-turn.json",
+   "hero": "2cKc",
+   "top": "call",
+   "share": 1.0
+  },
+  {
+   "spot": "56-turn.json",
+   "hero": "7h8h",
+   "top": "bet:0.33",
+   "share": 0.994
+  },
+  {
+   "spot": "57-turn.json",
+   "hero": "QdQs",
+   "top": "bet:1.25",
+   "share": 0.687
+  },
+  {
+   "spot": "58-turn.json",
+   "hero": "Td8h",
+   "top": "fold",
+   "share": 1.0
+  },
+  {
+   "spot": "59-turn.json",
+   "hero": "9hQd",
+   "top": "fold",
+   "share": 0.974
+  }
+ ]
+}

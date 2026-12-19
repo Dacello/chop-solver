@@ -1,0 +1,697 @@
+//! Discounted CFR over the whole tree, vectorized over each player's combos,
+//! with an exact best response for exploitability.
+//!
+//! Values are chips from the start of the spot: winning counts the starting
+//! pot plus the opponent's chips put in since, losing counts your own.
+
+use crate::cards::{card_name, Card};
+use crate::eval::evaluate;
+use crate::range::{parse_range, Combo};
+use crate::spot::Spot;
+use crate::tree::{Action, Builder, Kind, Node, NO_CARD};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::time::Instant;
+
+/// Opponent reach in total and per card.
+type Sums = (f32, [f32; 52]);
+
+// DCFR (Brown and Sandholm 2019): alpha 1.5, beta 0, gamma 2
+const ALPHA: f64 = 1.5;
+const GAMMA: f64 = 2.0;
+
+/// A combo the board doesn't block, in a list ordered by strength.
+#[derive(Clone, Copy)]
+struct Entry {
+    strength: i32,
+    index: u32,
+    cards: [u8; 2],
+}
+
+/// Per board: each player's live combos ordered by strength, and which
+/// combos the board blocks.
+struct Table {
+    sorted: [Vec<Entry>; 2],
+    blocked: [Vec<bool>; 2],
+}
+
+pub struct Game {
+    pot: f32,
+    combos: [Vec<Combo>; 2],
+    /// For each combo, the index of the same two cards in the other range.
+    twin: [Vec<i32>; 2],
+    tables: Vec<Option<Table>>,
+    /// Cards a chance node can deal to one pair of hands.
+    deals: f32,
+}
+
+impl Game {
+    pub fn new(spot: &Spot, board: &[Card]) -> Result<Game, String> {
+        let combos = [
+            parse_range(&spot.oop_range, board)?,
+            parse_range(&spot.ip_range, board)?,
+        ];
+        for (p, c) in combos.iter().enumerate() {
+            if c.is_empty() {
+                return Err(format!("{} range is empty after the board", ["oop", "ip"][p]));
+            }
+        }
+        let twin = [0, 1].map(|p| {
+            combos[p]
+                .iter()
+                .map(|c| {
+                    combos[1 - p]
+                        .iter()
+                        .position(|o| o.holds(c.cards[0]) && o.holds(c.cards[1]))
+                        .map_or(-1, |i| i as i32)
+                })
+                .collect()
+        });
+        let mut game = Game {
+            pot: spot.pot,
+            combos,
+            twin,
+            tables: (0..53).map(|_| None).collect(),
+            deals: 0.0,
+        };
+        game.tables[NO_CARD] = Some(game.table(board));
+        if board.len() == 4 {
+            for c in (0..52).filter(|c| !board.contains(c)) {
+                let mut five = board.to_vec();
+                five.push(c);
+                game.tables[c as usize] = Some(game.table(&five));
+            }
+        }
+        game.deals = (52 - board.len() - 4) as f32;
+        Ok(game)
+    }
+
+    fn table(&self, board: &[Card]) -> Table {
+        let mut sorted: [Vec<Entry>; 2] = Default::default();
+        let mut blocked: [Vec<bool>; 2] = Default::default();
+        for p in 0..2 {
+            blocked[p] = self.combos[p]
+                .iter()
+                .map(|c| board.iter().any(|&b| c.holds(b)))
+                .collect();
+            let mut entries: Vec<Entry> = self.combos[p]
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !blocked[p][*i])
+                .map(|(i, c)| {
+                    let strength = if board.len() == 5 {
+                        let mut seven = board.to_vec();
+                        seven.extend_from_slice(&c.cards);
+                        evaluate(&seven) as i32
+                    } else {
+                        0
+                    };
+                    Entry {
+                        strength,
+                        index: i as u32,
+                        cards: c.cards,
+                    }
+                })
+                .collect();
+            entries.sort_by_key(|e| e.strength);
+            sorted[p] = entries;
+        }
+        Table { sorted, blocked }
+    }
+
+    fn weights(&self, p: usize) -> Vec<f32> {
+        self.combos[p].iter().map(|c| c.weight).collect()
+    }
+
+    /// Opponent reach in total and per card, for card removal.
+    fn card_sums(&self, opp: usize, reach: &[f32]) -> Sums {
+        let mut per_card = [0.0f32; 52];
+        let mut total = 0.0;
+        for (c, &r) in self.combos[opp].iter().zip(reach) {
+            total += r;
+            per_card[c.cards[0] as usize] += r;
+            per_card[c.cards[1] as usize] += r;
+        }
+        (total, per_card)
+    }
+
+    /// Opponent reach that doesn't share a card with combo `h` of player `t`.
+    #[inline(always)]
+    fn compatible(&self, t: usize, h: usize, reach: &[f32], total: f32, per_card: &[f32; 52]) -> f32 {
+        let c = &self.combos[t][h];
+        let same = self.twin[t][h];
+        total - per_card[c.cards[0] as usize] - per_card[c.cards[1] as usize]
+            + if same >= 0 { reach[same as usize] } else { 0.0 }
+    }
+
+    /// Player `t`'s values at a fold or showdown. `sums` is `card_sums` of `ro`.
+    fn terminal(&self, node: &Node, t: usize, ro: &[f32], sums: &Sums, out: &mut [f32]) {
+        match node {
+            Node::Fold { folder, total, board } => self.fold(*folder, *total, *board, t, ro, sums, out),
+            Node::Showdown { total, board } => self.showdown(*total, *board, t, ro, sums, out),
+            _ => unreachable!("not a terminal"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fold(
+        &self,
+        folder: usize,
+        total: [f32; 2],
+        board: usize,
+        t: usize,
+        ro: &[f32],
+        sums: &Sums,
+        out: &mut [f32],
+    ) {
+        let table = self.tables[board].as_ref().expect("fold board");
+        let pay = if folder == t {
+            -total[t]
+        } else {
+            self.pot + total[1 - t]
+        };
+        let (sum, pc) = sums;
+        let blocked = &table.blocked[t];
+        for (h, o) in out.iter_mut().enumerate() {
+            *o = if blocked[h] {
+                0.0
+            } else {
+                pay * self.compatible(t, h, ro, *sum, pc)
+            };
+        }
+    }
+
+    /// Values at a showdown in one sweep up the strength order, a group of
+    /// equally strong combos at a time. Before the opponent's equal group is
+    /// added the running sums give the weaker reach, after it the reach that
+    /// is weaker or equal; the rest of the compatible reach is stronger. All
+    /// sums are net of card removal.
+    #[allow(clippy::too_many_arguments)]
+    fn showdown(&self, total: [f32; 2], board: usize, t: usize, ro: &[f32], sums: &Sums, out: &mut [f32]) {
+        let opp = 1 - t;
+        let table = self.tables[board].as_ref().expect("showdown board");
+        let (mine, theirs) = (&table.sorted[t], &table.sorted[opp]);
+        let win = self.pot + total[opp];
+        let lose = -total[t];
+        let tie = self.pot / 2.0 + (total[opp] - total[t]) / 2.0;
+        let (sum, all) = sums;
+        let twin = &self.twin[t];
+        out.fill(0.0);
+
+        let (mut run, mut pc, mut j) = (0.0f32, [0.0f32; 52], 0usize);
+        let add = |o: &Entry, run: &mut f32, pc: &mut [f32; 52]| {
+            let r = ro[o.index as usize];
+            *run += r;
+            pc[o.cards[0] as usize] += r;
+            pc[o.cards[1] as usize] += r;
+        };
+        let mut start = 0;
+        while start < mine.len() {
+            let strength = mine[start].strength;
+            let end = start
+                + mine[start..]
+                    .iter()
+                    .take_while(|e| e.strength == strength)
+                    .count();
+            let group = &mine[start..end];
+            while j < theirs.len() && theirs[j].strength < strength {
+                add(&theirs[j], &mut run, &mut pc);
+                j += 1;
+            }
+            for e in group {
+                let weaker = run - pc[e.cards[0] as usize] - pc[e.cards[1] as usize];
+                out[e.index as usize] = (win - tie) * weaker;
+            }
+            while j < theirs.len() && theirs[j].strength == strength {
+                add(&theirs[j], &mut run, &mut pc);
+                j += 1;
+            }
+            for e in group {
+                let (a, b, h) = (e.cards[0] as usize, e.cards[1] as usize, e.index as usize);
+                // the same two cards in the other range tie with us, and taking
+                // out both cards removes them twice
+                let same = if twin[h] >= 0 { ro[twin[h] as usize] } else { 0.0 };
+                let at_most = run - pc[a] - pc[b] + same;
+                let compatible = sum - all[a] - all[b] + same;
+                out[h] += (tie - lose) * at_most + lose * compatible;
+            }
+            start = end;
+        }
+    }
+
+    /// Zeroes the reach of combos that hold `card`.
+    fn without(&self, p: usize, reach: &[f32], card: Card) -> Vec<f32> {
+        self.combos[p]
+            .iter()
+            .zip(reach)
+            .map(|(c, &r)| if c.holds(card) { 0.0 } else { r })
+            .collect()
+    }
+}
+
+fn regret_match(regret: &[f32], actions: usize, combos: usize) -> Vec<f32> {
+    let mut s = vec![0.0; regret.len()];
+    for h in 0..combos {
+        let total: f32 = (0..actions).map(|k| regret[k * combos + h].max(0.0)).sum();
+        for k in 0..actions {
+            s[k * combos + h] = if total > 0.0 {
+                regret[k * combos + h].max(0.0) / total
+            } else {
+                1.0 / actions as f32
+            };
+        }
+    }
+    s
+}
+
+fn average(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
+    let mut s = vec![0.0; sum.len()];
+    for h in 0..combos {
+        let total: f32 = (0..actions).map(|k| sum[k * combos + h]).sum();
+        for k in 0..actions {
+            s[k * combos + h] = if total > 0.0 {
+                sum[k * combos + h] / total
+            } else {
+                1.0 / actions as f32
+            };
+        }
+    }
+    s
+}
+
+fn scaled(reach: &[f32], strategy: &[f32], k: usize) -> Vec<f32> {
+    let m = reach.len();
+    reach
+        .iter()
+        .enumerate()
+        .map(|(h, r)| r * strategy[k * m + h])
+        .collect()
+}
+
+/// One DCFR pass that updates player `t`. `out` gets `t`'s counterfactual values.
+fn train(g: &Game, node: &mut Node, t: usize, rt: &[f32], ro: &[f32], out: &mut [f32], iteration: u32) {
+    match node {
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
+        Node::Chance { cards, children } => {
+            let subs: Vec<Vec<f32>> = children
+                .par_iter_mut()
+                .zip(cards.par_iter())
+                .map(|(child, &c)| {
+                    let mut sub = vec![0.0; rt.len()];
+                    train(
+                        g,
+                        child,
+                        t,
+                        &g.without(t, rt, c),
+                        &g.without(1 - t, ro, c),
+                        &mut sub,
+                        iteration,
+                    );
+                    sub
+                })
+                .collect();
+            deal_average(g, t, cards, &subs, out);
+        }
+        Node::Decision {
+            player,
+            children,
+            regret,
+            sum,
+            ..
+        } => {
+            let p = *player;
+            let a = children.len();
+            let m = g.combos[p].len();
+            let s = regret_match(regret, a, m);
+            if p == t {
+                let mut cf = vec![0.0; a * m];
+                let sums = children
+                    .iter()
+                    .any(Node::is_terminal)
+                    .then(|| g.card_sums(1 - t, ro));
+                for (k, child) in children.iter_mut().enumerate() {
+                    let slot = &mut cf[k * m..(k + 1) * m];
+                    match &sums {
+                        Some(sums) if child.is_terminal() => g.terminal(child, t, ro, sums, slot),
+                        _ => train(g, child, t, &scaled(rt, &s, k), ro, slot, iteration),
+                    }
+                }
+                for h in 0..m {
+                    out[h] = (0..a).map(|k| s[k * m + h] * cf[k * m + h]).sum();
+                }
+                let ta = (iteration as f64).powf(ALPHA);
+                let keep_pos = (ta / (ta + 1.0)) as f32;
+                let keep_sum = ((iteration as f64) / (iteration as f64 + 1.0)).powf(GAMMA) as f32;
+                for k in 0..a {
+                    for h in 0..m {
+                        let i = k * m + h;
+                        let r = regret[i];
+                        regret[i] = r * if r > 0.0 { keep_pos } else { 0.5 } + cf[i] - out[h];
+                        sum[i] = sum[i] * keep_sum + rt[h] * s[i];
+                    }
+                }
+            } else {
+                out.fill(0.0);
+                let mut sub = vec![0.0; out.len()];
+                for (k, child) in children.iter_mut().enumerate() {
+                    let r = scaled(ro, &s, k);
+                    train(g, child, t, rt, &r, &mut sub, iteration);
+                    for (o, x) in out.iter_mut().zip(&sub) {
+                        *o += x;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn deal_average(g: &Game, t: usize, cards: &[Card], subs: &[Vec<f32>], out: &mut [f32]) {
+    out.fill(0.0);
+    for (sub, &c) in subs.iter().zip(cards) {
+        for (h, x) in sub.iter().enumerate() {
+            if !g.combos[t][h].holds(c) {
+                out[h] += x;
+            }
+        }
+    }
+    for o in out.iter_mut() {
+        *o /= g.deals;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// `t` plays its best response.
+    Best,
+    /// Both play their average strategies.
+    Average,
+}
+
+/// Player `t`'s counterfactual values with the opponent on its average strategy.
+fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32]) {
+    // no opponent combo gets here, so every value below is zero
+    if !node.is_terminal() && ro.iter().all(|&r| r == 0.0) {
+        out.fill(0.0);
+        return;
+    }
+    match node {
+        Node::Fold { .. } | Node::Showdown { .. } => g.terminal(node, t, ro, &g.card_sums(1 - t, ro), out),
+        Node::Chance { cards, children } => {
+            let subs: Vec<Vec<f32>> = children
+                .par_iter()
+                .zip(cards.par_iter())
+                .map(|(child, &c)| {
+                    let mut sub = vec![0.0; out.len()];
+                    value(g, child, mode, t, &g.without(1 - t, ro, c), &mut sub);
+                    sub
+                })
+                .collect();
+            deal_average(g, t, cards, &subs, out);
+        }
+        Node::Decision {
+            player,
+            children,
+            sum,
+            ..
+        } => {
+            let p = *player;
+            let a = children.len();
+            let m = g.combos[p].len();
+            let s = if p == t && mode == Mode::Best {
+                Vec::new()
+            } else {
+                average(sum, a, m)
+            };
+            let n = out.len();
+            let mut sub = vec![0.0; n];
+            if p == t {
+                out.fill(if mode == Mode::Best {
+                    f32::NEG_INFINITY
+                } else {
+                    0.0
+                });
+                let sums = children
+                    .iter()
+                    .any(Node::is_terminal)
+                    .then(|| g.card_sums(1 - t, ro));
+                for (k, child) in children.iter().enumerate() {
+                    match &sums {
+                        Some(sums) if child.is_terminal() => g.terminal(child, t, ro, sums, &mut sub),
+                        _ => value(g, child, mode, t, ro, &mut sub),
+                    }
+                    for h in 0..n {
+                        out[h] = match mode {
+                            Mode::Best => out[h].max(sub[h]),
+                            Mode::Average => out[h] + s[k * m + h] * sub[h],
+                        };
+                    }
+                }
+            } else {
+                out.fill(0.0);
+                for (k, child) in children.iter().enumerate() {
+                    value(g, child, mode, t, &scaled(ro, &s, k), &mut sub);
+                    for (o, x) in out.iter_mut().zip(&sub) {
+                        *o += x;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Root value of player `t`'s values `out`, per unit of hand pairs.
+fn root_value(g: &Game, t: usize, out: &[f32]) -> f64 {
+    let wt = g.weights(t);
+    let wo = g.weights(1 - t);
+    let (total, pc) = g.card_sums(1 - t, &wo);
+    let (mut v, mut norm) = (0.0f64, 0.0f64);
+    for h in 0..wt.len() {
+        v += (wt[h] * out[h]) as f64;
+        norm += (wt[h] * g.compatible(t, h, &wo, total, &pc)) as f64;
+    }
+    v / norm
+}
+
+/// Nash distance as a percent of the pot: the mean of what each player's
+/// best response gains.
+pub fn exploitability(g: &Game, root: &Node) -> f64 {
+    let mut best = 0.0;
+    for t in 0..2 {
+        let mut out = vec![0.0; g.combos[t].len()];
+        value(g, root, Mode::Best, t, &g.weights(1 - t), &mut out);
+        best += root_value(g, t, &out);
+    }
+    (best - g.pot as f64) / 2.0 / g.pot as f64 * 100.0
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComboReport {
+    pub cards: String,
+    pub weight: f32,
+    /// How often the player's own strategy brings this combo here.
+    pub reach: f32,
+    /// Average strategy, in the order of the node's actions.
+    pub strategy: Vec<f32>,
+    /// EV of each action in chips from the start of the spot, with both
+    /// players on their average strategies afterwards. None when no opponent
+    /// combo reaches the node.
+    pub ev: Vec<Option<f32>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NodeReport {
+    pub line: Vec<String>,
+    pub player: usize,
+    pub actions: Vec<Action>,
+    /// Share of the opponent's range weight that reaches the node.
+    pub opponent_reach: f32,
+    pub combos: Vec<ComboReport>,
+}
+
+/// Why a solve stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    Target,
+    Iterations,
+    Deadline,
+}
+
+/// Iterations until the next exploitability check. A check costs about one
+/// iteration, so after two checks it fits exploitability falling as `t^-k`
+/// and waits for half the iterations that fit says are left, from 10 to 100.
+fn check_gap(last: Option<(u32, f64)>, it: u32, expl: f64, target: f64) -> u32 {
+    let Some((before, was)) = last else { return 10 };
+    if !(expl.is_finite() && was.is_finite() && expl > 0.0 && target > 0.0 && was > expl) {
+        return 10;
+    }
+    let k = (was / expl).ln() / (it as f64 / before as f64).ln();
+    let needed = it as f64 * (expl / target).powf(1.0 / k) - it as f64;
+    ((needed / 2.0).max(0.0) as u32).clamp(10, 100)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Solution {
+    pub stopped: Stop,
+    pub iterations: u32,
+    pub exploitability_pct: f64,
+    pub seconds: f64,
+    pub tree_nodes: usize,
+    pub nodes: Vec<NodeReport>,
+}
+
+fn pick(actions: &[Action], token: &str) -> Result<usize, String> {
+    let token = token.trim().to_ascii_lowercase();
+    let kind = |k: Kind| actions.iter().position(|a| a.kind == k);
+    let found = match token.split_once(':') {
+        Some((word, amount)) if word == "bet" || word == "raise" => {
+            let x: f32 = amount.parse().map_err(|_| format!("bad amount in {token:?}"))?;
+            actions
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| matches!(a.kind, Kind::Bet | Kind::Raise | Kind::AllIn))
+                .min_by(|a, b| (a.1.amount - x).abs().total_cmp(&(b.1.amount - x).abs()))
+                .map(|(i, _)| i)
+        }
+        _ => match token.as_str() {
+            "check" => kind(Kind::Check),
+            "call" => kind(Kind::Call),
+            "fold" => kind(Kind::Fold),
+            "allin" | "all-in" | "all_in" => kind(Kind::AllIn),
+            _ => return Err(format!("unknown step {token:?}")),
+        },
+    };
+    found.ok_or_else(|| format!("{token:?} isn't offered here"))
+}
+
+pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, String> {
+    let mut reach = [g.weights(0), g.weights(1)];
+    let mut node = root;
+    for step in line {
+        match node {
+            Node::Decision {
+                player,
+                actions,
+                children,
+                sum,
+                ..
+            } => {
+                let k = pick(actions, step)?;
+                let s = average(sum, actions.len(), g.combos[*player].len());
+                reach[*player] = scaled(&reach[*player], &s, k);
+                node = &children[k];
+            }
+            _ => return Err(format!("line {line:?} leaves the street before {step:?}")),
+        }
+    }
+    let Node::Decision {
+        player,
+        actions,
+        children,
+        sum,
+        ..
+    } = node
+    else {
+        return Err(format!("line {line:?} doesn't end at a decision"));
+    };
+    let p = *player;
+    let o = 1 - p;
+    let m = g.combos[p].len();
+    let s = average(sum, actions.len(), m);
+    let (total, pc) = g.card_sums(o, &reach[o]);
+    // f32 card removal leaves residue when hero blocks every combo that gets
+    // here, so "nobody reaches" is judged against the reach that does
+    let none = 1e-6 * total.max(f32::MIN_POSITIVE);
+    let mut values = vec![vec![0.0f32; m]; actions.len()];
+    for (k, child) in children.iter().enumerate() {
+        value(g, child, Mode::Average, p, &reach[o], &mut values[k]);
+    }
+    let combos = (0..m)
+        .map(|h| {
+            let c = g.combos[p][h];
+            let compat = g.compatible(p, h, &reach[o], total, &pc);
+            ComboReport {
+                cards: format!("{}{}", card_name(c.cards[0]), card_name(c.cards[1])),
+                weight: c.weight,
+                reach: reach[p][h],
+                strategy: (0..actions.len()).map(|k| s[k * m + h]).collect(),
+                ev: (0..actions.len())
+                    .map(|k| (compat > none).then(|| values[k][h] / compat))
+                    .collect(),
+            }
+        })
+        .collect();
+    let all: f32 = g.weights(o).iter().sum();
+    Ok(NodeReport {
+        line: line.to_vec(),
+        player: p,
+        actions: actions.clone(),
+        opponent_reach: reach[o].iter().sum::<f32>() / all,
+        combos,
+    })
+}
+
+/// Builds the tree, solves until the target or the iteration cap, and reports
+/// the requested lines.
+pub fn solve(spot: &Spot) -> Result<Solution, String> {
+    let started = Instant::now();
+    spot.validate()?;
+    let board = crate::cards::parse_board(&spot.board)?;
+    if board.len() != 4 && board.len() != 5 {
+        return Err("the board must have 4 (turn) or 5 (river) cards".into());
+    }
+    if board.len() == 4 && spot.turn.is_none() {
+        return Err("a turn spot needs a turn menu".into());
+    }
+    let game = Game::new(spot, &board)?;
+    let mut builder = Builder::new(spot, board, [game.combos[0].len(), game.combos[1].len()]);
+    let mut root = builder.build();
+    if builder.over_budget {
+        return Err(format!(
+            "the tree needs more than {} MB or too many nodes: use fewer sizes or narrower ranges",
+            spot.max_memory_mb
+        ));
+    }
+    let roots = [game.weights(0), game.weights(1)];
+    let (mut iterations, mut expl) = (0, f64::INFINITY);
+    let mut stopped = Stop::Iterations;
+    let mut next_check = 10;
+    let mut last_check = None;
+    let target = spot.target_exploitability as f64;
+    for it in 1..=spot.max_iterations {
+        for t in 0..2 {
+            let mut out = vec![0.0; roots[t].len()];
+            train(&game, &mut root, t, &roots[t], &roots[1 - t], &mut out, it);
+        }
+        iterations = it;
+        let late = spot
+            .max_seconds
+            .is_some_and(|s| started.elapsed().as_secs_f64() >= s);
+        if it >= next_check || it == spot.max_iterations || late {
+            expl = exploitability(&game, &root);
+            if expl <= target {
+                stopped = Stop::Target;
+                break;
+            }
+            if late {
+                stopped = Stop::Deadline;
+                break;
+            }
+            next_check = it + check_gap(last_check, it, expl, target);
+            last_check = Some((it, expl));
+        }
+    }
+    let nodes = spot
+        .lines
+        .iter()
+        .map(|l| report(&game, &root, l))
+        .collect::<Result<_, _>>()?;
+    Ok(Solution {
+        iterations,
+        exploitability_pct: expl,
+        seconds: started.elapsed().as_secs_f64(),
+        tree_nodes: builder.nodes,
+        stopped,
+        nodes,
+    })
+}

@@ -159,8 +159,9 @@ after a colon (default 1):
 - `AhKh` is one exact combo.
 - `22+` is every pair from twos up. `A2s+` is `A2s` up to `AKs`: the
   lower card climbs to one below the top card.
-- `TT-77` and `KTo-K8o` include both ends. A span joins two pairs, or two
-  hands with the same top card and suffix.
+- `TT-77`, `KTo-K8o`, `K9s-K6s` and `AK-AQ` include both ends, in either
+  order. A span joins two pairs, or two hands with the same top card and
+  suffix (or both without one).
 - `44:0.5` gives each combo of fours a weight of 0.5.
 
 Combos that hold a board card are dropped. When two entries name the same

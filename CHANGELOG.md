@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Range shorthand: `22+`, `A2s+`, `TT-77` and `KTo-K8o`.
+- Range shorthand: `22+`, `A2s+`, and spans such as `TT-77`, `KTo-K8o`,
+  `K9s-K6s` and `AK-AQ`.
 
 ## 0.2.0 (2026-12-18)
 

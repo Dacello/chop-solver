@@ -106,6 +106,10 @@ fn token_combos(token: &str) -> Result<Vec<[Card; 2]>, String> {
         return Ok(vec![[a, b]]);
     }
     let classes = if let Some(base) = token.strip_suffix('+') {
+        let base = base.trim();
+        if base.is_empty() {
+            return Err(format!("{token:?}: a + needs a hand before it, like 22+"));
+        }
         let c = parse_class(base)?;
         let top = if c.high == c.low { 12 } else { c.high - 1 };
         let last = Class {
@@ -115,7 +119,7 @@ fn token_combos(token: &str) -> Result<Vec<[Card; 2]>, String> {
         };
         class_span(token, c, last)?
     } else if let Some((a, b)) = token.split_once('-') {
-        class_span(token, parse_class(a)?, parse_class(b)?)?
+        class_span(token, parse_class(a.trim())?, parse_class(b.trim())?)?
     } else {
         vec![parse_class(token)?]
     };
@@ -188,6 +192,12 @@ mod tests {
         assert!(parse_range("KTo-QTo", &[]).is_err());
         assert!(parse_range("KTs-K8o", &[]).is_err());
         assert!(parse_range("22-AK", &[]).is_err());
+        assert!(parse_range("A2s-K5s", &[]).is_err());
+        assert!(parse_range("22-AKs", &[]).is_err());
+        assert!(parse_range("AK-AA", &[]).is_err());
+        assert!(parse_range("AK-AQs", &[]).is_err());
+        let bare = parse_range("+", &[]).unwrap_err();
+        assert!(bare.contains("needs a hand"), "{bare}");
         assert!(parse_range("Aéhh", &[]).is_err());
     }
 
@@ -215,5 +225,25 @@ mod tests {
              A2s,A3s,A4s,A5s,A6s,A7s,A8s,A9s,ATs,AJs,AQs,AKs,KTo,K9o,K8o,QJs:0.5",
         );
         assert_eq!(parse_range("22+", &[]).unwrap().len(), 78);
+    }
+
+    #[test]
+    fn shorthand_takes_spaces_lowercase_and_other_span_kinds() {
+        same("TT - 77", "TT-77");
+        same("22 +", "22+");
+        same("a2s+", "A2s+");
+        same("kto-k8o", "KTo-K8o");
+        same("K9s-K6s", "K9s,K8s,K7s,K6s");
+        same("AK-AQ", "AK,AQ");
+    }
+
+    #[test]
+    fn later_weights_win_over_shorthand() {
+        same(
+            "A2s+:0.5,AKs",
+            "A2s:0.5,A3s:0.5,A4s:0.5,A5s:0.5,A6s:0.5,A7s:0.5,\
+              A8s:0.5,A9s:0.5,ATs:0.5,AJs:0.5,AQs:0.5,AKs",
+        );
+        same("AKs,A2s+:0.5", "A2s+:0.5");
     }
 }

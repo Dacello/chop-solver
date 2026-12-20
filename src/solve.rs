@@ -25,14 +25,14 @@ const GAMMA: f64 = 3.0;
 /// What an iteration keeps of the positive regrets, the negative regrets and
 /// the strategy sums before it adds to them.
 #[derive(Clone, Copy)]
-struct Keep {
-    positive: f32,
-    negative: f32,
-    sum: f32,
+pub(crate) struct Keep {
+    pub(crate) positive: f32,
+    pub(crate) negative: f32,
+    pub(crate) sum: f32,
 }
 
 impl Keep {
-    fn at(iteration: u32) -> Keep {
+    pub(crate) fn at(iteration: u32) -> Keep {
         let t = iteration as f64;
         let ta = t.powf(ALPHA);
         Keep {

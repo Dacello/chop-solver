@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+- `chop-solver preflop` and `preflop::solve_preflop` solve the heads-up
+  preflop game where one player opens and the other shoves or folds, from
+  blinds, an open size, a stack and optional ranges.
+- `equity::equities` gives the preflop all-in equity of every pair of hands,
+  from a table shipped with the crate.
 - `"root_values": true` in a spot adds each combo's value at the start of
   the spot to the output, for both players. Without it the output is
   unchanged.
+- Flop, turn and river results are unchanged.
 
 ## 0.4.0 (2026-12-18)
 

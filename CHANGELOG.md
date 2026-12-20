@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (2026-12-20)
 
 - `chop-solver preflop-deep` and `preflop::deep::solve_deep` solve the
   heads-up preflop game where the responder may fold, call, 3-bet to one

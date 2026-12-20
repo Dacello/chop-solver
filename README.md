@@ -22,7 +22,7 @@ that app.
 
 ## Scope
 
-- Heads-up only, two players.
+- Heads-up, two players. River spots can also have three players.
 - Flop, turn and river spots. A flop spot deals every turn and river card,
   a turn spot every river card.
 - Before the flop, only the game where the responder shoves or folds
@@ -367,11 +367,65 @@ hand. `equity::equities` reads it, and
 `cargo run --release --example equity_table OUT.bin` rebuilds it from the
 hand evaluator in about ten seconds.
 
+## Three players on the river
+
+`chop-solver three SPOT.json` and `three::solve::solve_three` solve a river
+spot with three players, each with their own stack.
+
+```json
+{
+  "board": "Kd 3h Ad 6h 6c",
+  "ranges": ["AA,KK,AK,AQ", "AK,AQ,66,33", "AA,A6,QQ,JJ"],
+  "pot": 20,
+  "stacks": [60, 25, 90],
+  "river": {"bet": [66], "raise_x": [3]},
+  "target_exploitability": 0.1,
+  "max_iterations": 3000,
+  "lines": [[], ["check"], ["check", "check"]]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `board` | yes | Five cards. |
+| `ranges` | yes | Three weighted ranges, first to act first. |
+| `pot` | yes | Pot at the start of the river. All three players can win it. |
+| `stacks` | yes | Chips each player has behind at the start of the river. |
+| `river` | yes | One bet menu for all three players, without `donk` or `bet_geometric`. |
+| `target_exploitability` | yes | Stop once the mean gain described below is at or under this percent of the pot. |
+| `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
+| `max_seconds`, `allin_threshold`, `raise_cap`, `lines` | no | As for a heads-up spot. |
+
+Unequal stacks make side pots. Nobody can bet more than the biggest stack
+among the others still in. A raise must add at least the last full bet or
+raise unless it is all-in, and an all-in for less than a full raise doesn't
+reopen the betting to a player who has already answered the bet before it.
+A player who was all in for less on an earlier street can't be described.
+
+The output has `stopped`, `iterations`, `seconds`, `tree_nodes` and `nodes`
+as a heads-up solve does, with these differences:
+
+- `gains_pct` is what each player could gain by changing only their own
+  strategy, as a percent of the pot, from an exact best response.
+  `exploitability_pct` is their mean.
+- `values` is each player's value in chips. They add up to the pot.
+- At a node, `opponent_reach` is the product of the other two players'
+  shares, and EVs are against both of them on their average strategies.
+
+With three players, regret minimization isn't known to reach a Nash
+equilibrium, an equilibrium needn't be unique, and playing one doesn't
+protect a player when the other two deviate. What a solve does show is
+`gains_pct`: with these ranges and sizes, no player gains more than that by
+changing only their own play. Don't describe a three-player solve as
+unexploitable.
+
 ## Accuracy
 
 `bench/` holds 60 turn and river spots solved with GTOpen. The ignored tests
 in `tests/bench.rs` solve each one and check that every top action matches
-GTOpen's. `tests/known_games.rs` checks toy games whose equilibrium is known
+GTOpen's. `tests/three.rs` checks that a third player who can never act or win
+leaves the heads-up solution, and the three-player end values are checked
+against a sum over every deal. `tests/known_games.rs` checks toy games whose equilibrium is known
 in closed form. `tests/preflop.rs` does the same for the preflop game and
 checks its exploitability against a best response worked out one pair of
 hands at a time.
@@ -395,6 +449,8 @@ tests. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
   Discounted Regret Minimization", AAAI 2019.
 - Martin Zinkevich et al., "Regret Minimization in Games with Incomplete
   Information", NeurIPS 2007.
+- Nick Abou Risk and Duane Szafron, "Using Counterfactual Regret
+  Minimization to Create Competitive Multiplayer Poker Agents", AAMAS 2010.
 
 ## License
 

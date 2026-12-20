@@ -114,6 +114,83 @@ struct State {
     last_aggressor: Option<usize>,
 }
 
+/// Steps an `after` line may have.
+const MAX_AFTER: usize = 16;
+
+/// The state the spot's `after` line leads to on `street`: the top of the
+/// street when there is none.
+fn start(spot: &Spot, street: Street) -> Result<State, String> {
+    let mut s = State {
+        on: street,
+        board: NO_CARD,
+        street: [0.0; 2],
+        total: [0.0; 2],
+        player: 0,
+        raises: 0,
+        aggressor: None,
+        last_aggressor: None,
+    };
+    if spot.after.len() > MAX_AFTER {
+        return Err(format!("after takes at most {MAX_AFTER} steps"));
+    }
+    for step in &spot.after {
+        let (p, o) = (s.player, 1 - s.player);
+        let token = step.trim().to_ascii_lowercase();
+        let behind = spot.stack - s.total[p];
+        let to = match token.split_once(':') {
+            Some(("bet" | "raise", amount)) => amount
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| format!("after: bad amount in {step:?}"))?,
+            _ => match token.as_str() {
+                "allin" | "all-in" | "all_in" => s.street[p] + behind,
+                "check" if s.street[o] > s.street[p] + SAME => {
+                    return Err(format!("after: {step:?} can't answer a bet"));
+                }
+                "check" if p == 1 => {
+                    return Err(
+                        "after must stop at a decision on the spot's street: the second check ends it".into(),
+                    );
+                }
+                "check" => {
+                    s.player = o;
+                    continue;
+                }
+                "call" | "fold" => {
+                    return Err(format!(
+                        "after must stop at a decision on the spot's street: {step:?} ends it"
+                    ));
+                }
+                _ => return Err(format!("after: unknown step {step:?}")),
+            },
+        };
+        let add = to - s.street[p];
+        if to <= s.street[o] + SAME || add <= SAME {
+            return Err(format!("after: {step:?} must put in more than the opponent has"));
+        }
+        if add > behind + SAME {
+            return Err(format!("after: {step:?} is more than the stack"));
+        }
+        let add = if add >= behind - SAME { behind } else { add };
+        if s.street[o] > s.street[p] {
+            s.raises += 1;
+        }
+        s.street[p] += add;
+        s.total[p] += add;
+        s.aggressor = Some(p);
+        s.player = o;
+    }
+    Ok(s)
+}
+
+/// Rejects an `after` line that isn't a legal run of actions ending at a
+/// decision.
+pub fn check_after(spot: &Spot) -> Result<(), String> {
+    start(spot, Street::River).map(|_| ())
+}
+
 pub struct Builder<'a> {
     spot: &'a Spot,
     street: Street,
@@ -183,17 +260,11 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Builds the tree from the node the spot's `after` line leads to.
+    /// `Spot::validate` has checked the line.
     pub fn build(&mut self) -> Node {
-        self.decision(State {
-            on: self.street,
-            board: NO_CARD,
-            street: [0.0; 2],
-            total: [0.0; 2],
-            player: 0,
-            raises: 0,
-            aggressor: None,
-            last_aggressor: None,
-        })
+        let state = start(self.spot, self.street).expect("a validated after line");
+        self.decision(state)
     }
 
     fn menu(&self, street: Street, player: usize) -> &Menu {
@@ -517,6 +588,87 @@ mod tests {
             actions.iter().map(|a| a.kind).collect::<Vec<_>>(),
             vec![Kind::Fold, Kind::Call]
         );
+    }
+
+    fn same_tree(a: &Node, b: &Node) -> bool {
+        match (a, b) {
+            (
+                Node::Decision {
+                    player: p,
+                    actions: x,
+                    children: c,
+                    ..
+                },
+                Node::Decision {
+                    player: q,
+                    actions: y,
+                    children: d,
+                    ..
+                },
+            ) => p == q && x == y && c.len() == d.len() && c.iter().zip(d).all(|(m, n)| same_tree(m, n)),
+            (
+                Node::Fold {
+                    folder: p, total: x, ..
+                },
+                Node::Fold {
+                    folder: q, total: y, ..
+                },
+            ) => p == q && x == y,
+            (Node::Showdown { total: x, .. }, Node::Showdown { total: y, .. }) => x == y,
+            _ => false,
+        }
+    }
+
+    fn after(steps: &str) -> Spot {
+        serde_json::from_str(&format!(
+            r#"{{"board":"Ah Kd 7c 2s 3h","oop_range":"QQ","ip_range":"JJ","pot":10,"stack":100,
+                "river":{{"bet":[50],"raise":[100]}},"raise_cap":2,"after":{steps},
+                "target_exploitability":0.1,"max_iterations":10}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_after_line_starts_at_the_node_it_leads_to() {
+        let whole = Builder::new(&after("[]"), Street::River, [1, 1], &[]).build();
+        let from = |steps: &str| Builder::new(&after(steps), Street::River, [1, 1], &[]).build();
+        // root: check, bet 5, all-in; facing the bet: fold, call, raise to 25, all-in
+        let bet = child(&whole, 1);
+        assert!(same_tree(&from(r#"["bet:5"]"#), bet));
+        assert!(same_tree(&from(r#"["check"]"#), child(&whole, 0)));
+        assert!(same_tree(
+            &from(r#"["check", "bet:5"]"#),
+            child(child(&whole, 0), 1)
+        ));
+        assert!(same_tree(&from(r#"["bet:5", "raise:25"]"#), child(bet, 2)));
+        assert!(same_tree(&from(r#"["bet:5", "allin"]"#), child(bet, 3)));
+        assert!(same_tree(
+            &from(r#"["Bet:5", " RAISE:25 ", "raise:100"]"#),
+            child(child(bet, 2), 3)
+        ));
+        assert!(!same_tree(&from(r#"["bet:6"]"#), bet));
+        // the raise cap counts the raises already made
+        let capped = from(r#"["bet:5", "raise:25", "raise:60"]"#);
+        assert_eq!(amounts(&capped), vec![25.0, 60.0]);
+    }
+
+    #[test]
+    fn an_after_line_must_be_legal_and_stop_at_a_decision() {
+        let err = |steps: &str| check_after(&after(steps)).unwrap_err();
+        assert!(check_after(&after(r#"["check", "bet:5", "raise:20"]"#)).is_ok());
+        assert!(err(r#"["check", "check"]"#).contains("ends it"));
+        assert!(err(r#"["bet:5", "call"]"#).contains("ends it"));
+        assert!(err(r#"["bet:5", "fold"]"#).contains("ends it"));
+        assert!(err(r#"["bet:5", "check"]"#).contains("can't answer a bet"));
+        assert!(err(r#"["bet:5", "raise:5"]"#).contains("more than the opponent"));
+        assert!(err(r#"["bet:0"]"#).contains("more than the opponent"));
+        assert!(err(r#"["bet:101"]"#).contains("more than the stack"));
+        assert!(err(r#"["allin", "allin"]"#).contains("more than the opponent"));
+        assert!(err(r#"["bet:x"]"#).contains("bad amount"));
+        assert!(err(r#"["bet:NaN"]"#).contains("bad amount"));
+        assert!(err(r#"["jam"]"#).contains("unknown step"));
+        let long = format!("[{}]", vec![r#""check""#; 17].join(","));
+        assert!(err(&long).contains("at most"));
     }
 
     /// Deals for a turn spot that deals no river cards.

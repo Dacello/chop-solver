@@ -327,6 +327,88 @@ fn a_flop_spot_converges_with_shared_subtrees() {
     }
 }
 
+/// After a pot-sized bet from the nuts and some air, a bluff catcher calls
+/// when the air is more than half the nuts and folds when it is less.
+#[test]
+fn an_after_line_solves_from_the_bet() {
+    let facing = |air: f32| {
+        let out = solve(&spot(&format!(
+            r#"{{"board": "Kc Td 7h 4s 2c", "oop_range": "KhKs,3d3s:{air}", "ip_range": "QhQs",
+                "pot": 10, "stack": 1000, "after": ["bet:10"],
+                "river": {{"bet": [100], "raise": [], "allin": false}},
+                "target_exploitability": 0.01, "max_iterations": 20000, "threads": 1,
+                "lines": [[]]}}"#
+        )))
+        .unwrap();
+        assert!(out.exploitability_pct <= 0.01, "{}", out.exploitability_pct);
+        let node = &out.nodes[0];
+        assert_eq!(node.player, 1);
+        assert_eq!(node.actions.len(), 2);
+        assert_eq!(node.actions[1].amount, 10.0);
+        assert_eq!(node.opponent_reach, 1.0);
+        (freq(node, "QsQh", 1), node.combos[0].ev.clone())
+    };
+    let (calls, ev) = facing(0.75);
+    assert!(calls > 0.99, "{calls}");
+    // folding gives up nothing more; calling wins 20 from air and loses 10 to the nuts
+    assert_eq!(ev[0], Some(0.0));
+    assert!(
+        (ev[1].unwrap() - (0.75 * 20.0 - 10.0) / 1.75).abs() < 0.01,
+        "{ev:?}"
+    );
+    let (calls, _) = facing(0.25);
+    assert!(calls < 0.01, "{calls}");
+}
+
+/// When the first player can only check, the game after the check is the
+/// whole game, so both solve to the same strategies and EVs.
+#[test]
+fn an_after_line_matches_the_whole_tree() {
+    let solved = |after: &str, lines: &str| {
+        solve(&spot(&format!(
+            r#"{{"board": "Qs 9h 4d 2c 7s", "oop_range": "AQ,KQs,99,44:0.5,JTs", "ip_range": "QJs,TT,88,AJs,KJs",
+                "pot": 10, "stack": 30, "after": {after},
+                "river": {{"bet": [], "raise": [100], "allin": false}},
+                "river_ip": {{"bet": [66], "raise": [100]}},
+                "target_exploitability": 0.02, "max_iterations": 20000, "threads": 1,
+                "lines": {lines}}}"#
+        )))
+        .unwrap()
+    };
+    let whole = solved("[]", r#"[["check"], ["check", "bet:6.6"]]"#);
+    let part = solved(r#"["check"]"#, r#"[[], ["bet:6.6"]]"#);
+    assert!(part.tree_nodes < whole.tree_nodes);
+    for (a, b) in whole.nodes.iter().zip(&part.nodes) {
+        assert_eq!((a.player, &a.actions), (b.player, &b.actions));
+        for (x, y) in a.combos.iter().zip(&b.combos) {
+            assert_eq!(x.cards, y.cards);
+            for k in 0..x.strategy.len() {
+                assert!(
+                    (x.strategy[k] - y.strategy[k]).abs() < 0.05,
+                    "{} {:?} {:?}",
+                    x.cards,
+                    x.strategy,
+                    y.strategy
+                );
+                if let (Some(p), Some(q)) = (x.ev[k], y.ev[k]) {
+                    assert!((p - q).abs() < 0.05, "{} {:?} {:?}", x.cards, x.ev, y.ev);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rejects_an_after_line_that_ends_the_street() {
+    let s = spot(
+        r#"{"board": "Kc Td 7h 4s 2c", "oop_range": "KK", "ip_range": "QQ", "pot": 10, "stack": 50,
+            "after": ["bet:5", "call"], "river": {"bet": [50]},
+            "target_exploitability": 0.1, "max_iterations": 10}"#,
+    );
+    assert!(solve(&s).unwrap_err().contains("ends it"));
+    assert!(estimate(&s).unwrap_err().contains("ends it"));
+}
+
 /// An estimate counts the tree a solve builds and says when it won't fit.
 #[test]
 fn estimates_the_tree_without_building_it() {

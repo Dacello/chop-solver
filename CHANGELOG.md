@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `after` in a spot lists actions already taken on the street, and the tree
+  starts at the decision they lead to. Spots without it solve as before.
+
 ## 0.4.0 (2026-12-18)
 
 - Flop spots: a three-card board with `flop`, `turn` and `river` menus deals

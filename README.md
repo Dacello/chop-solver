@@ -174,6 +174,7 @@ has behind at the start of the street.
 | `max_memory_mb` | no | Refuse spots whose tree, regrets, strategy sums and showdown tables would need more memory than this. Default 1024. |
 | `isomorphism` | no | Where two suits can be swapped without changing the board or either range, turn and river cards that differ only by that swap share one subtree. Default `true`. |
 | `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
+| `after` | no | Actions already taken on the street, see below. The tree starts at the decision they lead to. |
 | `lines` | no | Decisions to report, see below. |
 
 A bet menu:
@@ -218,6 +219,30 @@ from the start of the street. `[]` is the first decision. Steps are
 amount in chips and picks the nearest size offered. Lines stay on the
 spot's own street: on a flop spot they can't go past the turn card, and on
 a turn spot past the river card.
+
+### After a line
+
+`after` starts the tree part-way through the spot's street, for solving
+from a bet a player has already made:
+
+```json
+"after": ["check", "bet:6.6"]
+```
+
+- Steps are `check`, `bet:X`, `raise:X` and `allin`, where `X` is what the
+  player has put in on the street once the step is taken, in chips. The
+  amounts are used as given and need not be on a menu.
+- The line must stop at a decision on the spot's own street, so it can't
+  hold a `call`, a `fold` or a second check.
+- `pot` and `stack` stay as they were at the start of the street. The
+  line's chips are added to the pot, and raises in it count toward
+  `raise_cap`.
+- `oop_range` and `ip_range` are the ranges as they arrive at that
+  decision, weighted by the caller.
+- `lines` start from that decision: `[]` is the decision after the line.
+- EVs are still chips from the start of the street, so folding to the bet
+  is worth zero to a player who has put nothing in, and minus their own
+  chips to one who has.
 
 ## Output
 

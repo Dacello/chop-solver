@@ -6,6 +6,8 @@
 //! starting pot, so a player who was all in for less on an earlier street
 //! can't be described.
 
+pub mod values;
+
 use crate::spot::{
     default_raise_cap, default_threads, default_threshold, Menu, MAX_CHIPS, MAX_ITERATIONS, MAX_LINES,
     MAX_RAISE_CAP,

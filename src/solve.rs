@@ -1094,7 +1094,7 @@ pub fn root_values(g: &Game, root: &Node, t: usize) -> Vec<RootValue> {
         .collect()
 }
 
-fn pick(actions: &[Action], token: &str) -> Result<usize, String> {
+pub(crate) fn pick(actions: &[Action], token: &str) -> Result<usize, String> {
     let token = token.trim().to_ascii_lowercase();
     let kind = |k: Kind| actions.iter().position(|a| a.kind == k);
     let found = match token.split_once(':') {

@@ -6,6 +6,7 @@
 //! starting pot, so a player who was all in for less on an earlier street
 //! can't be described.
 
+pub mod solve;
 pub mod values;
 
 use crate::spot::{

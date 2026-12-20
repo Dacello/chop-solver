@@ -38,19 +38,19 @@ pub struct Menu {
     pub allin: bool,
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
-fn default_threshold() -> f32 {
+pub(crate) fn default_threshold() -> f32 {
     0.95
 }
 
-fn default_raise_cap() -> u32 {
+pub(crate) fn default_raise_cap() -> u32 {
     3
 }
 
-fn default_threads() -> usize {
+pub(crate) fn default_threads() -> usize {
     2
 }
 
@@ -59,14 +59,14 @@ fn default_memory() -> usize {
 }
 
 /// Largest pot or stack accepted, in chips.
-const MAX_CHIPS: f32 = 1e7;
+pub(crate) const MAX_CHIPS: f32 = 1e7;
 const MAX_SIZES: usize = 10;
-const MAX_RAISE_CAP: u32 = 8;
-const MAX_ITERATIONS: u32 = 100_000;
-const MAX_LINES: usize = 64;
+pub(crate) const MAX_RAISE_CAP: u32 = 8;
+pub(crate) const MAX_ITERATIONS: u32 = 100_000;
+pub(crate) const MAX_LINES: usize = 64;
 
 impl Menu {
-    fn validate(&self, street: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self, street: &str) -> Result<(), String> {
         if self.bet.len() + self.bet_chips.len() > MAX_SIZES
             || self.raise.len() + self.raise_x.len() + self.raise_chips.len() > MAX_SIZES
         {

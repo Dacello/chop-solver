@@ -32,4 +32,5 @@ pub mod preflop;
 pub mod range;
 pub mod solve;
 pub mod spot;
+pub mod three;
 pub mod tree;

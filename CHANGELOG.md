@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-19)
 
 - Three-player river spots: `chop-solver three` and
   `three::solve::solve_three` take three ranges and a stack per player,

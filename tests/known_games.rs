@@ -38,6 +38,84 @@ fn solves_the_polarized_river_game() {
     assert!((nuts.ev[1].unwrap() - 15.0).abs() < 0.1, "{:?}", nuts.ev);
 }
 
+fn root_ev(values: &[chop_solver::solve::RootValue], cards: &str) -> f32 {
+    values.iter().find(|c| c.cards == cards).unwrap().ev.unwrap()
+}
+
+/// In the polarized river game the nuts are worth the pot plus half a bet,
+/// air is worth nothing, and the bluff catcher gets the rest of the pot.
+#[test]
+fn reports_root_values_for_both_players() {
+    let json = |root_values: &str| {
+        format!(
+            r#"{{"board": "Kc Td 7h 4s 2c", "oop_range": "KhKs,3d3s", "ip_range": "QhQs",
+                "pot": 10, "stack": 1000,
+                "river": {{"bet": [100], "allin": false}},
+                "target_exploitability": 0.01, "max_iterations": 20000, "threads": 1{root_values}}}"#
+        )
+    };
+    let out = solve(&spot(&json(r#", "root_values": true"#))).unwrap();
+    let [oop, ip] = out.root_values.as_ref().unwrap();
+    assert_eq!((oop.len(), ip.len()), (2, 1));
+    assert!((root_ev(oop, "KsKh") - 15.0).abs() < 0.1);
+    assert!(root_ev(oop, "3s3d").abs() < 0.1);
+    assert!((root_ev(ip, "QsQh") - 2.5).abs() < 0.1);
+    assert_eq!(ip[0].weight, 1.0);
+
+    let plain = solve(&spot(&json(""))).unwrap();
+    assert!(plain.root_values.is_none());
+    assert!(!serde_json::to_string(&plain).unwrap().contains("root_values"));
+}
+
+/// On a flop, the first player's root value is its strategy's mix of the
+/// action EVs, and the two players' values add up to the pot.
+#[test]
+fn flop_root_values_add_up_to_the_pot() {
+    let (board, oop, ip) = ("Ks 7s 2s", "AA,77,KQs,As5s", "QQ,KJs:0.5,65s");
+    let out = solve(&spot(&format!(
+        r#"{{"board": "{board}", "oop_range": "{oop}", "ip_range": "{ip}", "pot": 10, "stack": 40,
+            "flop": {{"bet": [50]}}, "turn": {{"bet": [66]}}, "river": {{"bet": [66]}},
+            "target_exploitability": 0.5, "max_iterations": 2000, "threads": 2,
+            "lines": [[]], "root_values": true}}"#
+    )))
+    .unwrap();
+    let values = out.root_values.as_ref().unwrap();
+    for (combo, value) in out.nodes[0].combos.iter().zip(&values[0]) {
+        assert_eq!(combo.cards, value.cards);
+        let mixed: f32 = combo
+            .strategy
+            .iter()
+            .zip(&combo.ev)
+            .map(|(s, ev)| s * ev.unwrap())
+            .sum();
+        assert!(
+            (mixed - value.ev.unwrap()).abs() < 1e-3,
+            "{}: {mixed} vs {:?}",
+            combo.cards,
+            value.ev
+        );
+    }
+    let flop = parse_board(board).unwrap();
+    let ranges = [parse_range(oop, &flop).unwrap(), parse_range(ip, &flop).unwrap()];
+    let (mut total, mut deals) = ([0.0f64; 2], 0.0f64);
+    for t in 0..2 {
+        assert_eq!(values[t].len(), ranges[t].len());
+        for (combo, value) in ranges[t].iter().zip(&values[t]) {
+            let against: f32 = ranges[1 - t]
+                .iter()
+                .filter(|o| !combo.overlaps(o))
+                .map(|o| o.weight)
+                .sum();
+            total[t] += (combo.weight * against * value.ev.unwrap()) as f64;
+            deals += (combo.weight * against) as f64 / 2.0;
+        }
+    }
+    assert!(
+        ((total[0] + total[1]) / deals - 10.0).abs() < 1e-3,
+        "{total:?} over {deals}"
+    );
+}
+
 /// When IP can never win, it folds to every bet and OOP's value is the pot.
 #[test]
 fn a_dominated_range_folds() {

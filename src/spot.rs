@@ -231,6 +231,10 @@ pub struct Spot {
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]
     pub lines: Vec<Vec<String>>,
+    /// Whether to report every combo's value at the start of the spot, for
+    /// both players.
+    #[serde(default)]
+    pub root_values: bool,
 }
 
 #[cfg(test)]

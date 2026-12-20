@@ -25,14 +25,14 @@ const GAMMA: f64 = 3.0;
 /// What an iteration keeps of the positive regrets, the negative regrets and
 /// the strategy sums before it adds to them.
 #[derive(Clone, Copy)]
-struct Keep {
-    positive: f32,
-    negative: f32,
-    sum: f32,
+pub(crate) struct Keep {
+    pub(crate) positive: f32,
+    pub(crate) negative: f32,
+    pub(crate) sum: f32,
 }
 
 impl Keep {
-    fn at(iteration: u32) -> Keep {
+    pub(crate) fn at(iteration: u32) -> Keep {
         let t = iteration as f64;
         let ta = t.powf(ALPHA);
         Keep {
@@ -1056,6 +1056,42 @@ pub struct Solution {
     pub seconds: f64,
     pub tree_nodes: usize,
     pub nodes: Vec<NodeReport>,
+    /// Each player's combos with their values at the start of the spot, the
+    /// out-of-position player first. Present when the spot asks for
+    /// `root_values`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_values: Option<[Vec<RootValue>; 2]>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootValue {
+    pub cards: String,
+    pub weight: f32,
+    /// The combo's EV in chips from the start of the spot, with both players
+    /// on their average strategies. None when the opponent's range holds no
+    /// hand the combo can be dealt against.
+    pub ev: Option<f32>,
+}
+
+/// Player `t`'s combos with their values at the root.
+pub fn root_values(g: &Game, root: &Node, t: usize) -> Vec<RootValue> {
+    let wo = g.weights(1 - t);
+    let mut values = vec![0.0; g.combos[t].len()];
+    value(g, root, Mode::Average, t, &wo, &mut values);
+    let (total, pc) = g.card_sums(1 - t, &wo);
+    let none = 1e-6 * total.max(f32::MIN_POSITIVE);
+    g.combos[t]
+        .iter()
+        .enumerate()
+        .map(|(h, c)| {
+            let compat = g.compatible(t, h, &wo, total, &pc);
+            RootValue {
+                cards: format!("{}{}", card_name(c.cards[0]), card_name(c.cards[1])),
+                weight: c.weight,
+                ev: (compat > none).then(|| values[h] / compat),
+            }
+        })
+        .collect()
 }
 
 fn pick(actions: &[Action], token: &str) -> Result<usize, String> {
@@ -1277,7 +1313,11 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         .iter()
         .map(|l| report(&game, &root, l))
         .collect::<Result<_, _>>()?;
+    let root_values = spot
+        .root_values
+        .then(|| [0, 1].map(|t| root_values(&game, &root, t)));
     Ok(Solution {
+        root_values,
         iterations,
         exploitability_pct: expl,
         seconds: started.elapsed().as_secs_f64(),

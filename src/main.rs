@@ -5,7 +5,7 @@ use chop_solver::three::{solve::solve_three, ThreeSpot};
 use serde::de::DeserializeOwned;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: chop-solver solve SPOT.json [--threads N]\n       chop-solver estimate SPOT.json\n       chop-solver preflop SPOT.json [--threads N]\n       chop-solver three SPOT.json";
+const USAGE: &str = "usage: chop-solver solve SPOT.json [--threads N]\n       chop-solver estimate SPOT.json\n       chop-solver preflop SPOT.json [--threads N]\n       chop-solver three SPOT.json [--threads N]";
 
 fn read<T: DeserializeOwned>(path: &str) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -56,7 +56,7 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         "three" => {
             let spot: ThreeSpot = read(path)?;
-            json(&solve_three(&spot)?)
+            json(&pooled(args, spot.threads, || solve_three(&spot))?)
         }
         _ => Err(USAGE.into()),
     }

@@ -7,6 +7,13 @@ use super::{Layer, SAME};
 use crate::cards::Card;
 use crate::eval::evaluate;
 use crate::range::Combo;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The sweep's sets, empty between calls: every hand, the weaker hands
+    /// and the tied hands, for each of the two opponents.
+    static SETS: RefCell<[Set; 6]> = RefCell::new(std::array::from_fn(|_| Set::new()));
+}
 
 /// One player's hands with their strengths on the board.
 pub struct Hands {
@@ -73,10 +80,14 @@ impl Set {
         self.total += reach;
     }
 
-    fn remove(&mut self, [a, b]: [usize; 2]) {
-        self.add([a, b], -self.pair[a * 52 + b]);
-        self.pair[a * 52 + b] = 0.0;
-        self.pair[b * 52 + a] = 0.0;
+    /// Empties a set that holds only `members`.
+    fn clear(&mut self, members: &[([usize; 2], f64)]) {
+        for &([a, b], _) in members {
+            self.pair[a * 52 + b] = 0.0;
+            self.pair[b * 52 + a] = 0.0;
+        }
+        self.card = [0.0; 52];
+        self.total = 0.0;
     }
 
     fn of([a, b]: [usize; 2], set: &Set) -> f64 {
@@ -162,19 +173,45 @@ pub fn end_values(
     pots: &[Layer],
     out: &mut [f32],
 ) {
-    let [a, b] = others(t);
-    let mut all = [Set::new(), Set::new()];
-    for (set, o) in all.iter_mut().zip([a, b]) {
-        for (c, &r) in hands[o].combos.iter().zip(reach[o]) {
-            set.add(cards(c), r as f64);
+    SETS.with_borrow_mut(|sets| {
+        let [a, b] = others(t);
+        let members = [a, b].map(|o| -> Vec<([usize; 2], f64)> {
+            (0..hands[o].len())
+                .map(|i| (cards(&hands[o].combos[i]), reach[o][i] as f64))
+                .collect()
+        });
+        let (all, rest) = sets.split_at_mut(2);
+        let (less, tied) = rest.split_at_mut(2);
+        for k in 0..2 {
+            for &(c, r) in &members[k] {
+                all[k].add(c, r);
+            }
         }
-    }
-    let members = |o: usize| -> Vec<([usize; 2], f64)> {
-        (0..hands[o].len())
-            .map(|i| (cards(&hands[o].combos[i]), reach[o][i] as f64))
-            .collect()
-    };
-    let both = Shared::over(&members(a), &all[1]);
+        sweep(t, hands, reach, folded, put, pots, out, &members, all, less, tied);
+        for k in 0..2 {
+            all[k].clear(&members[k]);
+            less[k].clear(&members[k]);
+        }
+    });
+}
+
+/// The work of [`end_values`], with `all` filled and `less` and `tied` empty.
+#[allow(clippy::too_many_arguments)]
+fn sweep(
+    t: usize,
+    hands: &[Hands; 3],
+    reach: [&[f32]; 3],
+    folded: [bool; 3],
+    put: [f32; 3],
+    pots: &[Layer],
+    out: &mut [f32],
+    members: &[Vec<([usize; 2], f64)>; 2],
+    all: &[Set],
+    less: &mut [Set],
+    tied: &mut [Set],
+) {
+    let [a, b] = others(t);
+    let both = Shared::over(&members[0], &all[1]);
     let [alone, with_a, with_b, with_both] = contested(t, folded, pots);
     let cost = put[t] as f64;
     if with_a + with_b + with_both <= SAME as f64 {
@@ -186,8 +223,6 @@ pub fn end_values(
 
     // sweep up the strengths: `less` holds the opponents' weaker hands and
     // `tied` the ones as strong as the hands being valued
-    let mut less = [Set::new(), Set::new()];
-    let mut tied = [Set::new(), Set::new()];
     // shared reach for each pair of sets, indexed by `LESS`, `TIED` and `ALL`
     const LESS: usize = 0;
     const TIED: usize = 1;
@@ -266,8 +301,8 @@ pub fn end_values(
         for k in 0..2 {
             for &(c, r) in &group[k] {
                 less[k].add(c, r);
-                tied[k].remove(c);
             }
+            tied[k].clear(&group[k]);
         }
     }
 }

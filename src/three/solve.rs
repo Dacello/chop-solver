@@ -11,6 +11,7 @@ use crate::cards::card_name;
 use crate::range::parse_range;
 use crate::solve::{pick, ComboReport, Keep, NodeReport, Stop};
 use crate::tree::Action;
+use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
 
@@ -172,19 +173,18 @@ fn train(g: &Game, node: &mut Tree, t: usize, reach: &Reach, keep: Keep) -> Vec<
         } => {
             let p = *player;
             let strategy = matched(regret, actions.len(), g.hands[p].len());
-            if p != t {
-                let mut out = vec![0.0; n];
-                for (k, child) in children.iter_mut().enumerate() {
-                    let value = train(g, child, t, &after(reach, p, &strategy, k), keep);
-                    out.iter_mut().zip(&value).for_each(|(o, v)| *o += v);
-                }
-                return out;
-            }
             let values: Vec<Vec<f32>> = children
-                .iter_mut()
+                .par_iter_mut()
                 .enumerate()
                 .map(|(k, child)| train(g, child, t, &after(reach, p, &strategy, k), keep))
                 .collect();
+            if p != t {
+                let mut out = vec![0.0; n];
+                for value in &values {
+                    out.iter_mut().zip(value).for_each(|(o, v)| *o += v);
+                }
+                return out;
+            }
             let mut out = vec![0.0; n];
             for (k, value) in values.iter().enumerate() {
                 for h in 0..n {
@@ -228,13 +228,22 @@ fn value(g: &Game, node: &Tree, t: usize, reach: &Reach, best: bool) -> Vec<f32>
             let p = *player;
             let strategy = averaged(sum, actions.len(), g.hands[p].len());
             let mut out = vec![if best && p == t { f32::NEG_INFINITY } else { 0.0 }; n];
-            for (k, child) in children.iter().enumerate() {
+            let values: Vec<Vec<f32>> = children
+                .par_iter()
+                .enumerate()
+                .map(|(k, child)| {
+                    if p == t {
+                        value(g, child, t, reach, best)
+                    } else {
+                        value(g, child, t, &after(reach, p, &strategy, k), best)
+                    }
+                })
+                .collect();
+            for (k, v) in values.iter().enumerate() {
                 if p != t {
-                    let v = value(g, child, t, &after(reach, p, &strategy, k), best);
-                    out.iter_mut().zip(&v).for_each(|(o, v)| *o += v);
+                    out.iter_mut().zip(v).for_each(|(o, v)| *o += v);
                     continue;
                 }
-                let v = value(g, child, t, reach, best);
                 for h in 0..n {
                     out[h] = if best {
                         out[h].max(v[h])
@@ -343,7 +352,9 @@ fn report(g: &Game, root: &Tree, start: &Reach, line: &[String]) -> Result<NodeR
 }
 
 /// Solves a three-player river spot until the target or the iteration cap
-/// and reports the requested lines. Runs on the current thread.
+/// and reports the requested lines. Runs on the current rayon pool and
+/// does not read `spot.threads`; the result is the same on any number of
+/// threads.
 pub fn solve_three(spot: &ThreeSpot) -> Result<ThreeSolution, String> {
     let started = Instant::now();
     let (root, tree_nodes) = build(spot)?;

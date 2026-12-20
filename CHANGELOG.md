@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-19)
 
 - `chop-solver preflop` and `preflop::solve_preflop` solve the heads-up
   preflop game where one player opens and the other shoves or folds, from

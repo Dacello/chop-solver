@@ -10,6 +10,8 @@
 - `"root_values": true` in a spot adds each combo's value at the start of
   the spot to the output, for both players. Without it the output is
   unchanged.
+- `after` in a spot lists actions already taken on the street, and the tree
+  starts at the decision they lead to. Spots without it solve as before.
 - Flop, turn and river results are unchanged.
 
 ## 0.4.0 (2026-12-18)

@@ -164,6 +164,7 @@ impl Spot {
         if self.lines.len() > MAX_LINES {
             return Err(format!("at most {MAX_LINES} lines"));
         }
+        crate::tree::check_after(self)?;
         Ok(())
     }
 }
@@ -221,6 +222,11 @@ pub struct Spot {
     /// How regrets and strategy sums are stored.
     #[serde(default)]
     pub storage: Storage,
+    /// Actions already taken on the spot's street, such as ["check",
+    /// "bet:6.6"]. The tree starts at the decision they lead to, with their
+    /// chips in the pot, and the ranges are the ones that arrive there.
+    #[serde(default)]
+    pub after: Vec<String>,
     /// Decision nodes to report, each a line of actions from the root such as
     /// ["check", "bet:12.5"]. A sized step picks the nearest amount.
     #[serde(default)]

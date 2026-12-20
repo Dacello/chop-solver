@@ -4,6 +4,8 @@
 //! Players are numbered in the order they act. Values are chips from the
 //! start of the spot, as in [`crate::solve`].
 
+pub mod values;
+
 use crate::spot::{
     default_raise_cap, default_threads, default_threshold, Menu, MAX_CHIPS, MAX_ITERATIONS, MAX_LINES,
     MAX_RAISE_CAP,

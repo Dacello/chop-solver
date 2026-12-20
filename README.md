@@ -175,6 +175,7 @@ has behind at the start of the street.
 | `isomorphism` | no | Where two suits can be swapped without changing the board or either range, turn and river cards that differ only by that swap share one subtree. Default `true`. |
 | `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
 | `lines` | no | Decisions to report, see below. |
+| `root_values` | no | Whether to report every combo's value at the start of the spot for both players, see Output. Default `false`. |
 
 A bet menu:
 
@@ -262,6 +263,22 @@ a turn spot past the river card.
 - For each combo, `strategy` and `ev` follow the order of `actions`. EVs are
   chips from the start of the spot, with both players on their average
   strategies afterwards, and `null` when no opponent combo reaches the node.
+
+With `"root_values": true` the output also has `root_values`: the
+out-of-position player's combos, then the in-position player's, each with
+its EV at the start of the spot.
+
+```json
+"root_values": [
+  [{"cards": "7h7c", "weight": 1.0, "ev": 6.049}],
+  [{"cards": "6c5c", "weight": 1.0, "ev": 0.002}]
+]
+```
+
+`ev` is in chips from the start of the spot with both players on their
+average strategies, and `null` when the opponent's range has no hand the
+combo can be dealt against. Weighted by the hands each combo can be dealt
+against, the two players' values add up to the pot.
 
 ## Accuracy
 

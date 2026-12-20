@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `"root_values": true` in a spot adds each combo's value at the start of
+  the spot to the output, for both players. Without it the output is
+  unchanged.
+
 ## 0.4.0 (2026-12-18)
 
 - Flop spots: a three-card board with `flop`, `turn` and `river` menus deals

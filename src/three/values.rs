@@ -334,7 +334,7 @@ mod tests {
             s ^= s >> 7;
             s ^= s << 17;
             // some hands never get here
-            if s % 5 == 0 {
+            if s.is_multiple_of(5) {
                 0.0
             } else {
                 (s % 1000) as f32 / 1000.0

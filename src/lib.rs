@@ -3,8 +3,10 @@
 //! Give it a [`spot::Spot`] and [`solve::solve`] returns the strategies, EVs
 //! and reach for the decisions asked for, with the solve's exploitability.
 //! [`preflop::solve_preflop`] solves the preflop game where one player opens
-//! and the other shoves or folds, and [`equity::equities`] has the all-in
-//! equity of every pair of hands.
+//! and the other shoves or folds, [`preflop::deep::solve_deep`] the one where
+//! the other may also call or 3-bet, with the values of the flops that
+//! follow given, and [`equity::equities`] has the all-in equity of every pair
+//! of hands.
 //!
 //! ```
 //! use chop_solver::{solve::solve, spot::Spot};

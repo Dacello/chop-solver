@@ -14,7 +14,9 @@ and reach for every combo at the decisions you ask about, along with the
 solve's exploitability.
 
 It also solves the preflop game where one player opens and the other shoves
-or folds, exactly, from a table of all-in equities.
+or folds, exactly, from a table of all-in equities, and the deeper game where
+the other may also call or 3-bet, given a value for each hand on the flops
+that follow.
 
 It powers the on-demand solves in [Chop](https://github.com/Dacello/chop_poker),
 a GTO poker trainer, but takes poker inputs only and has nothing specific to
@@ -25,9 +27,10 @@ that app.
 - Heads-up, two players. River spots can also have three players.
 - Flop, turn and river spots. A flop spot deals every turn and river card,
   a turn spot every river card.
-- Before the flop, only the game where the responder shoves or folds
-  against an open. Preflop spots with calls or smaller raises are not
-  supported.
+- Before the flop, the game where the responder shoves or folds against an
+  open, and the game where it may also call or 3-bet to one size. The
+  second needs the values of its flops from the caller; nothing here solves
+  from the first preflop action through the river in one go.
 - The whole tree is held in memory, so wide ranges with many bet sizes need
   more memory and time. `max_memory_mb` refuses spots that would need more
   memory, and `chop-solver estimate` sizes a spot before solving it. A flop
@@ -82,6 +85,13 @@ chop-solver preflop preflop.json --threads 2
 
 It solves a preflop shove-or-fold spot, described under
 [Preflop shove or fold](#preflop-shove-or-fold).
+
+```sh
+chop-solver preflop-deep preflop.json --threads 2
+```
+
+It solves a preflop spot with calls and 3-bets, described under
+[Preflop with calls and 3-bets](#preflop-with-calls-and-3-bets).
 
 A river spot:
 
@@ -367,6 +377,176 @@ hand. `equity::equities` reads it, and
 `cargo run --release --example equity_table OUT.bin` rebuilds it from the
 hand evaluator in about ten seconds.
 
+## Preflop with calls and 3-bets
+
+`chop-solver preflop-deep` and `preflop::deep::solve_deep` solve the
+heads-up preflop game for stacks too deep to shove or fold:
+
+- The opener folds or raises to `open`.
+- The responder folds, calls, 3-bets to `threebet` or goes all in.
+- Facing the 3-bet, the opener folds, calls or goes all in, and the
+  responder folds or calls that all-in.
+- Facing the responder's all-in, the opener folds or calls.
+
+Lines that end in a fold or an all-in are exact, as in the shove-or-fold
+game. The two lines that see a flop, the called open and the called 3-bet,
+end in leaves. The solver doesn't play those flops. You give it a value for
+every hand at each leaf, and it treats a combo's payoff there as that value
+times the opponent's weight the combo can be dealt against. This is
+depth-limited solving with one continuation strategy (Brown, Sandholm and
+Amos 2018).
+
+The button opens to 2.5 with 100 behind, the small blind has folded and the
+big blind can 3-bet to 11:
+
+```json
+{
+  "stack": 100,
+  "responder_posted": 1,
+  "dead": 0.5,
+  "open": 2.5,
+  "threebet": 11,
+  "opener_range": "22+,A2s+,K9s+,QTs+,JTs,ATo+,KJo+",
+  "opener_may_fold": false,
+  "leaves": {
+    "call": {
+      "opener": [{"hand": "AA", "ev": 9.1}, {"hand": "AKs", "ev": 4.4}],
+      "responder": [{"hand": "AA", "ev": 8.7}, {"hand": "72o", "ev": 0.9}],
+      "missing_ev": 0
+    },
+    "threebet_call": {
+      "opener": [{"hand": "AA", "ev": 31.0}],
+      "responder": [{"hand": "AA", "ev": 29.5}, {"hand": "AhKh", "ev": 12.2}],
+      "missing_ev": 0
+    }
+  },
+  "target_exploitability": 0.05,
+  "max_iterations": 20000
+}
+```
+
+`stack`, `open`, `opener_posted`, `responder_posted`, `dead`,
+`opener_range`, `responder_range`, `opener_may_fold`,
+`target_exploitability`, `max_iterations`, `max_seconds` and `threads` mean
+what they do for a shove-or-fold spot. The rest:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `threebet` | no | What the responder 3-bets to, in chips: more than `open` and less than `stack`. Without it the responder has no 3-bet. |
+| `responder_may_fold`, `responder_may_call`, `responder_may_shove` | no | Whether the responder may fold to the open, call it, or go all in over it. Default `true`. |
+| `opener_may_shove` | no | Whether the opener may go all in over a 3-bet. Default `true`. |
+| `leaves.call` | when the responder may call | Values on the flop after the open is called. |
+| `leaves.threebet_call` | with `threebet` | Values on the flop after the 3-bet is called. |
+
+A leaf has `opener` and `responder`, each a list of `{"hand", "ev"}`:
+
+- `hand` is one range token: a combo (`AhKh`) or a hand class (`AKs`,
+  `AK`, `QQ`, and the shorthand ranges take). Every combo it names gets the
+  value. A later entry wins over an earlier one, so list classes first and
+  single combos after them. `cards` is read as `hand`, extra fields are
+  ignored and an entry whose `ev` is `null` is skipped, so the entries of a
+  flop solve's `root_values` can be passed as they are.
+- `missing_ev` is the value of every combo no entry names. Without it, a
+  combo in the player's range with no entry is an error. Zero is a safe
+  floor: a player can always check and fold the flop.
+
+### Leaf values
+
+A leaf value is what `root_values` reports for a flop solve: the combo's
+expected chips from the start of the flop, with the flop's pot not yet won
+and nothing more put in. A hand that wins the whole pot every time is worth
+the pot, one that always checks and folds is worth zero, and the two
+players' values add up to the pot. The solver takes off what the player put
+in before the flop itself. Each leaf of the output gives the `pot` and
+`stack` a flop solve for it must use:
+
+| Leaf | Flop `pot` | Flop `stack` | Player's preflop EV |
+|---|---|---|---|
+| `call` | `2 * open + dead` | `stack - open` | value - (`open` - posted) |
+| `threebet_call` | `2 * threebet + dead` | `stack - threebet` | value - (`threebet` - posted) |
+
+In the spot above, the called open makes a pot of 5.5 with 97.5 behind. If
+the big blind's `AhKh` is worth 3.1 on the flop, calling has an EV of
+3.1 - (2.5 - 1) = 1.6, against zero for folding. The opener's aces at 9.1
+have an EV of 9.1 - 2.5 = 6.6 on that line. The called 3-bet makes a pot of
+22.5 with 89 behind, and a responder hand worth 12.2 there has an EV of
+12.2 - (11 - 1) = 2.2 when the 3-bet is called.
+
+A value stands for every flop and every opponent hand the combo can meet,
+so average a combo's `root_values` over your flops, weighting each flop by
+how likely it is and by the opponent weight the combo can be dealt against
+on it.
+
+### Output
+
+`stopped`, `iterations`, `exploitability_pct` and `seconds` are as for a
+shove-or-fold spot, and `nodes` has every decision in the same shape, each
+before the decisions that follow it: the opener's first decision, the
+responder facing the open (`["raise:2.5"]`), the opener facing the 3-bet
+(`["raise:2.5", "raise:11"]`), the responder facing the all-in over it
+(`["raise:2.5", "raise:11", "allin"]`) and the opener facing the
+responder's all-in (`["raise:2.5", "allin"]`). Actions switched off, and
+the decisions only they lead to, are left out. The opener is player 0, and
+EVs are chips from the start of the spot with what was posted in the pot.
+
+`leaves` has the flop leaves in the tree:
+
+```json
+"leaves": [
+  {
+    "name": "call",
+    "line": ["raise:2.5", "call"],
+    "pot": 5.5,
+    "stack": 97.5,
+    "reach": 0.412,
+    "opener_range": "2d2c:1,2h2c:1",
+    "responder_range": "2d2c:0.8125,2h2c:0.8125",
+    "value_sum": 5.47
+  }
+]
+```
+
+- `opener_range` and `responder_range` are the hands that reach the leaf on
+  the average strategies, as weighted ranges a flop spot takes. A weight is
+  the combo's range weight times how often it takes the line, to four
+  decimals, and combos that round to zero are left out.
+- `reach` is the share of the deals that get to the leaf.
+- `value_sum` is the two players' leaf values added up over the deals that
+  reach the leaf. It equals `pot` when the values came from these ranges,
+  and it is `null` when no deal reaches the leaf.
+
+### The outer loop
+
+The values at a leaf depend on the ranges that reach it, and those ranges
+come out of the solve. One solve holds the values fixed, so the answer is
+only as good as the values. To close the loop, start from a guess at the
+ranges, solve the flops, pass the values in, solve preflop, take the ranges
+from `leaves`, and repeat. What the loop settles on is a fixed point:
+preflop play that is a best response to the flop values its own ranges
+produce.
+
+- Damp it. With fixed values almost every hand has one best line, so hands
+  at the edge of a range flip from pass to pass. Averaging the values over
+  the passes (pass `k` moves them `1/k` of the way to the new ones) settles
+  in the checked-down game of `tests/preflop_deep.rs`; a fixed blend can
+  keep swinging.
+- Watch `value_sum` against `pot` at each leaf. They meet as the values
+  come to match the ranges.
+- A hand that is out of a range has no value from that pass's flop solves.
+  Keep every hand you want considered in the flop ranges at a small weight,
+  or give it `missing_ev`.
+
+`exploitability_pct` is measured with the leaf values held as given: the
+mean of what each player could gain over their own value by a best
+response, as a percent of the pot, from an exact best response. With values
+that add up to the leaf's pot for every pair of hands the game is zero-sum
+and this is the usual measure. Values from flop solves add up over the
+ranges but not pair by pair, so the game is not quite zero-sum and regret
+minimization is not guaranteed to reach the target; check `stopped`.
+
+A spot with the call and the 3-bet switched off is the shove-or-fold game,
+and solves to the same answer.
+
 ## Three players on the river
 
 `chop-solver three SPOT.json` and `three::solve::solve_three` solve a river
@@ -432,7 +612,9 @@ leaves the heads-up solution, and the three-player end values are checked
 against a sum over every deal. `tests/known_games.rs` checks toy games whose equilibrium is known
 in closed form. `tests/preflop.rs` does the same for the preflop game and
 checks its exploitability against a best response worked out one pair of
-hands at a time.
+hands at a time. `tests/preflop_deep.rs` does both for the game with calls
+and 3-bets, with made-up leaf values, and checks that it agrees with the
+shove-or-fold solve when the call and the 3-bet are off.
 
 ## Development
 
@@ -451,6 +633,8 @@ tests. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 - Noam Brown and Tuomas Sandholm, "Solving Imperfect-Information Games via
   Discounted Regret Minimization", AAAI 2019.
+- Noam Brown, Tuomas Sandholm and Brandon Amos, "Depth-Limited Solving for
+  Imperfect-Information Games", NeurIPS 2018.
 - Martin Zinkevich et al., "Regret Minimization in Games with Incomplete
   Information", NeurIPS 2007.
 - Nick Abou Risk and Duane Szafron, "Using Counterfactual Regret

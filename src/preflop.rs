@@ -6,6 +6,8 @@
 //! Values are chips from the start of the spot, as in [`crate::solve`]:
 //! chips already posted are in the pot, so folding at once is worth zero.
 
+pub mod deep;
+
 use crate::cards::card_name;
 use crate::equity::{combo_cards, equities, Equities, COMBOS};
 use crate::range::parse_range;

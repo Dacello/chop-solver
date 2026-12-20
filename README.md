@@ -394,7 +394,7 @@ spot with three players, each with their own stack.
 | `river` | yes | One bet menu for all three players, without `donk` or `bet_geometric`. |
 | `target_exploitability` | yes | Stop once the mean gain described below is at or under this percent of the pot. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
-| `max_seconds`, `allin_threshold`, `raise_cap`, `lines` | no | As for a heads-up spot. |
+| `max_seconds`, `allin_threshold`, `raise_cap`, `threads`, `lines` | no | As for a heads-up spot. |
 
 Unequal stacks make side pots. Nobody can bet more than the biggest stack
 among the others still in. A raise must add at least the last full bet or

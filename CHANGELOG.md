@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `chop-solver preflop-deep` and `preflop::deep::solve_deep` solve the
+  heads-up preflop game where the responder may fold, call, 3-bet to one
+  size or go all in against an open, and the opener may fold, call or go
+  all in over the 3-bet. The called open and the called 3-bet end in leaves
+  whose values per hand the caller gives, in the convention of
+  `root_values`. The output adds the weighted ranges that reach each leaf.
+- Flop, turn, river, three-player and shove-or-fold results are unchanged.
+
 ## 0.5.1 (2026-12-19)
 
 - Three-player river spots: `chop-solver three` and

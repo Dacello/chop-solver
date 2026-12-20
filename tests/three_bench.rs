@@ -1,0 +1,97 @@
+//! Solves the 20 three-player river spots in `bench/three/`. There is no
+//! outside reference for three players, so the checks are the ones a solve
+//! can make of itself: it reaches its target, no player gains much alone,
+//! the values add up to the pot, and a second starting point agrees.
+
+use chop_solver::three::solve::{solve_three, ThreeSolution};
+use chop_solver::three::ThreeSpot;
+use serde_json::{json, Value};
+
+const SPOTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/three/spots.json");
+
+fn spots() -> Vec<Value> {
+    serde_json::from_str(&std::fs::read_to_string(SPOTS).unwrap()).unwrap()
+}
+
+fn solved(spot: &Value, bets: &[u32], seed: Option<u64>) -> ThreeSolution {
+    let mut spot = spot.clone();
+    spot["river"] = json!({"bet": bets, "raise_x": [3]});
+    spot["target_exploitability"] = json!(0.1);
+    spot["max_iterations"] = json!(3000);
+    spot["lines"] = json!([[], ["check"], ["check", "check"]]);
+    spot["start_seed"] = json!(seed);
+    let spot: ThreeSpot = serde_json::from_value(spot).unwrap();
+    solve_three(&spot).unwrap()
+}
+
+/// Solves every `step`th spot.
+fn check(bets: &[u32], step: usize) {
+    for (i, spot) in spots().iter().enumerate().step_by(step) {
+        let out = solved(spot, bets, None);
+        let pot = spot["pot"].as_f64().unwrap();
+        assert!(out.exploitability_pct <= 0.1, "spot {i}: {:?}", out.gains_pct);
+        assert!(
+            out.gains_pct.iter().all(|g| *g < 0.3),
+            "spot {i}: {:?}",
+            out.gains_pct
+        );
+        let total: f64 = out.values.iter().sum();
+        assert!(
+            (total - pot).abs() < 1e-3 * pot,
+            "spot {i}: {:?} for a pot of {pot}",
+            out.values
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn reaches_the_target_with_one_bet_size() {
+    check(&[66], 1);
+}
+
+#[test]
+#[ignore]
+fn reaches_the_target_with_five_bet_sizes() {
+    check(&[33, 66, 125, 150, 200], 2);
+}
+
+/// Over the reported decisions and weighted by reach: the share of hands
+/// where two solves have the same top action or every frequency within five
+/// points, and the mean of the largest frequency gap.
+fn agreement(a: &ThreeSolution, b: &ThreeSolution) -> (f64, f64) {
+    let (mut same, mut gaps, mut all) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in a.nodes.iter().zip(&b.nodes) {
+        for (p, q) in x.combos.iter().zip(&y.combos) {
+            let top = |s: &[f32]| (0..s.len()).max_by(|i, j| s[*i].total_cmp(&s[*j]));
+            let gap = p
+                .strategy
+                .iter()
+                .zip(&q.strategy)
+                .map(|(u, v)| (u - v).abs())
+                .fold(0.0, f32::max);
+            let weight = (p.reach * x.opponent_reach) as f64;
+            all += weight;
+            gaps += weight * gap as f64;
+            if top(&p.strategy) == top(&q.strategy) || gap <= 0.05 {
+                same += weight;
+            }
+        }
+    }
+    (same / all, gaps / all)
+}
+
+#[test]
+#[ignore]
+fn a_second_starting_point_agrees() {
+    for (i, spot) in spots().iter().enumerate().take(8) {
+        let (a, b) = (solved(spot, &[66], None), solved(spot, &[66], Some(427)));
+        assert!(b.exploitability_pct <= 0.1, "spot {i}: {:?}", b.gains_pct);
+        let (share, gap) = agreement(&a, &b);
+        println!("spot {i}: same top action or within 5 points on {share:.3} of reach, mean gap {gap:.3}");
+        assert!(
+            share > 0.95 && gap < 0.05,
+            "spot {i}: {share:.3} of reach, mean gap {gap:.3}"
+        );
+    }
+}

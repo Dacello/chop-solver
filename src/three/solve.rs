@@ -36,7 +36,8 @@ enum Tree {
 }
 
 impl Tree {
-    fn of(node: Node, sizes: [usize; 3]) -> Tree {
+    /// `start` gives each regret its starting value.
+    fn of(node: Node, sizes: [usize; 3], start: &mut impl FnMut() -> f32) -> Tree {
         match node {
             Node::Decision {
                 player,
@@ -47,8 +48,8 @@ impl Tree {
                 Tree::Decision {
                     player,
                     actions,
-                    children: children.into_iter().map(|c| Tree::of(c, sizes)).collect(),
-                    regret: vec![0.0; cells],
+                    regret: (0..cells).map(|_| start()).collect(),
+                    children: children.into_iter().map(|c| Tree::of(c, sizes, start)).collect(),
                     sum: vec![0.0; cells],
                 }
             }
@@ -381,7 +382,20 @@ pub fn solve_three(spot: &ThreeSpot) -> Result<ThreeSolution, String> {
     if dealt.iter().all(|d| *d <= 0.0) {
         return Err("the ranges share no three hands that can be dealt together".into());
     }
-    let mut root = Tree::of(root, [0, 1, 2].map(|p| game.hands[p].len()));
+    // xorshift, for regrets between zero and the pot
+    let mut state = spot
+        .start_seed
+        .map(|seed| seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut first_regret = || match state.as_mut() {
+        None => 0.0,
+        Some(s) => {
+            *s ^= *s << 13;
+            *s ^= *s >> 7;
+            *s ^= *s << 17;
+            (*s >> 40) as f32 / (1u64 << 24) as f32 * spot.pot
+        }
+    };
+    let mut root = Tree::of(root, [0, 1, 2].map(|p| game.hands[p].len()), &mut first_regret);
 
     let target = spot.target_exploitability as f64;
     let mut stopped = Stop::Iterations;

@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["poker", "solver", "cfr", "game-theory", "holdem"]
 categories = ["algorithms", "games", "command-line-utilities"]
 rust-version = "1.88"
-exclude = ["/.github", "/audit", "/bench", "/tests/bench.rs", "/AGENTS.md", "/CLAUDE.md"]
+exclude = ["/.github", "/audit", "/bench", "/tests/bench.rs", "/tests/three_bench.rs", "/AGENTS.md", "/CLAUDE.md"]
 
 [dependencies]
 rayon = "1"

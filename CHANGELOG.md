@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Three-player river spots: `chop-solver three` and
+  `three::solve::solve_three` take three ranges and a stack per player,
+  build the betting tree with side pots, and report each player's
+  best-response gain with the strategies and EVs. A three-player solve is
+  not an unexploitable strategy; see the README.
+- Heads-up results are unchanged.
+
 ## 0.5.0 (2026-12-19)
 
 - `chop-solver preflop` and `preflop::solve_preflop` solve the heads-up

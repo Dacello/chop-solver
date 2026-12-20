@@ -53,6 +53,10 @@ pub struct ThreeSpot {
     /// Decision nodes to report, each a line of actions from the root.
     #[serde(default)]
     pub lines: Vec<Vec<String>>,
+    /// Starts the solve from random regrets drawn with this seed, to check
+    /// that different starting points reach the same strategy.
+    #[serde(default)]
+    pub start_seed: Option<u64>,
 }
 
 impl ThreeSpot {

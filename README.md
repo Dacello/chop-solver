@@ -395,6 +395,7 @@ spot with three players, each with their own stack.
 | `target_exploitability` | yes | Stop once the mean gain described below is at or under this percent of the pot. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
 | `max_seconds`, `allin_threshold`, `raise_cap`, `threads`, `lines` | no | As for a heads-up spot. |
+| `start_seed` | no | Start from random regrets drawn with this seed, to check that different starting points agree. |
 
 Unequal stacks make side pots. Nobody can bet more than the biggest stack
 among the others still in. A raise must add at least the last full bet or
@@ -423,7 +424,10 @@ unexploitable.
 
 `bench/` holds 60 turn and river spots solved with GTOpen. The ignored tests
 in `tests/bench.rs` solve each one and check that every top action matches
-GTOpen's. `tests/three.rs` checks that a third player who can never act or win
+GTOpen's. `bench/three/` holds 20 three-player river spots; the ignored tests in
+`tests/three_bench.rs` solve each with one bet size and half of them with five, and check
+that it reaches 0.1% of the pot, that no player gains more than 0.3% alone
+and that solves from two starting points agree. `tests/three.rs` checks that a third player who can never act or win
 leaves the heads-up solution, and the three-player end values are checked
 against a sum over every deal. `tests/known_games.rs` checks toy games whose equilibrium is known
 in closed form. `tests/preflop.rs` does the same for the preflop game and

@@ -2,7 +2,9 @@
 //! what where it ends.
 //!
 //! Players are numbered in the order they act. Values are chips from the
-//! start of the spot, as in [`crate::solve`].
+//! start of the spot, as in [`crate::solve`]. All three players can win the
+//! starting pot, so a player who was all in for less on an earlier street
+//! can't be described.
 
 use crate::spot::{
     default_raise_cap, default_threads, default_threshold, Menu, MAX_CHIPS, MAX_ITERATIONS, MAX_LINES,
@@ -163,6 +165,8 @@ struct State {
     last_raise: f32,
     /// Players still to act before the betting closes.
     pending: usize,
+    /// The bet each player last answered, or `None` before they have acted.
+    answered: [Option<f32>; 3],
 }
 
 struct Builder<'a> {
@@ -236,7 +240,10 @@ impl Builder<'_> {
             kind: Kind::Call,
             amount: s.put[p] + facing.min(behind),
         });
-        if behind > facing + SAME && s.raises < self.spot.raise_cap {
+        // an all-in for less than a full raise doesn't reopen the betting to
+        // a player who has already answered the bet before it
+        let reopened = s.answered[p].is_none_or(|at| top - at >= s.last_raise - SAME);
+        if behind > facing + SAME && s.raises < self.spot.raise_cap && reopened {
             let after_call = self.pot(s) + facing;
             let percents = menu.raise.iter().map(|pct| top + pct / 100.0 * after_call);
             let multiples = menu.raise_x.iter().map(|x| x * top);
@@ -292,6 +299,7 @@ impl Builder<'_> {
         let mut next = s.clone();
         let top = s.put.iter().copied().fold(0.0, f32::max);
         next.put[p] = a.amount;
+        next.answered[p] = Some(a.amount.max(top));
         match a.kind {
             Kind::Fold => {
                 next.folded[p] = true;
@@ -325,6 +333,7 @@ pub fn build(spot: &ThreeSpot) -> Result<(Node, usize), String> {
         raises: 0,
         last_raise: 0.0,
         pending: 0,
+        answered: [None; 3],
     };
     start.pending = (0..3).filter(|&i| builder.can_act(&start, i)).count();
     if start.pending < 2 {
@@ -377,6 +386,11 @@ mod tests {
             Node::End { folded, put, pots } => (*folded, *put, pots),
             Node::Decision { .. } => panic!("not an end"),
         }
+    }
+
+    /// What each player has put in where `path` ends.
+    fn ended_put(node: &Node, path: &[usize]) -> [f32; 3] {
+        ended(at(node, path)).1
     }
 
     fn layer(amount: f32, eligible: [bool; 3]) -> Layer {
@@ -517,6 +531,45 @@ mod tests {
         assert_eq!(ended(at(raised, &[1])).1[1], 8.0);
         let mut all = Vec::new();
         ends(&root, 10.0, &mut all);
+    }
+
+    #[test]
+    fn a_short_all_in_does_not_reopen_the_betting() {
+        let menu = r#"{"bet": [100], "raise": [100], "allin": true}"#;
+        let root = tree("[100, 12, 100]", menu);
+        // a bet of 10, then the short stack is all in for 12: two more, not a full raise
+        let short = at(&root, &[1, 2]);
+        assert_eq!(ended_put(short, &[0, 0]), [10.0, 12.0, 0.0]);
+        // the last player hasn't acted yet and can still raise
+        let (player, actions) = look(short);
+        assert_eq!(player, 2);
+        assert_eq!(
+            actions,
+            vec![
+                (Kind::Fold, 0.0),
+                (Kind::Call, 12.0),
+                (Kind::Raise, 56.0),
+                (Kind::AllIn, 100.0)
+            ]
+        );
+        // the bettor has, and facing only the short all-in may call or fold
+        assert_eq!(
+            look(at(short, &[1])),
+            (0, vec![(Kind::Fold, 10.0), (Kind::Call, 12.0)])
+        );
+        // a full raise from the last player reopens it
+        let (player, actions) = look(at(short, &[2]));
+        assert_eq!(player, 0);
+        assert_eq!(
+            actions,
+            vec![(Kind::Fold, 10.0), (Kind::Call, 56.0), (Kind::AllIn, 100.0)]
+        );
+
+        // a check is answered by any bet, so the checker can raise a short all-in bet
+        let root = tree("[100, 100, 4]", menu);
+        let (player, actions) = look(at(&root, &[0, 0, 1]));
+        assert_eq!((player, actions[1]), (0, (Kind::Call, 4.0)));
+        assert!(actions.iter().any(|a| a.0 == Kind::Raise));
     }
 
     #[test]

@@ -13,6 +13,9 @@ bet menu and a stop rule. It returns the average strategy, per-action EVs
 and reach for every combo at the decisions you ask about, along with the
 solve's exploitability.
 
+It also solves the preflop game where one player opens and the other shoves
+or folds, exactly, from a table of all-in equities.
+
 It powers the on-demand solves in [Chop](https://github.com/Dacello/chop_poker),
 a GTO poker trainer, but takes poker inputs only and has nothing specific to
 that app.
@@ -21,7 +24,10 @@ that app.
 
 - Heads-up only, two players.
 - Flop, turn and river spots. A flop spot deals every turn and river card,
-  a turn spot every river card. Preflop spots are not supported.
+  a turn spot every river card.
+- Before the flop, only the game where the responder shoves or folds
+  against an open. Preflop spots with calls or smaller raises are not
+  supported.
 - The whole tree is held in memory, so wide ranges with many bet sizes need
   more memory and time. `max_memory_mb` refuses spots that would need more
   memory, and `chop-solver estimate` sizes a spot before solving it. A flop
@@ -69,6 +75,13 @@ and the showdown tables. It is what `max_memory_mb` limits, and `fits` says
 whether the spot is within it. Peak resident memory runs 10 to 20% over it,
 so leave that much headroom. `seconds_per_iteration` is a rough
 guide for two threads on an Apple M5, exploitability checks included.
+
+```sh
+chop-solver preflop preflop.json --threads 2
+```
+
+It solves a preflop shove-or-fold spot, described under
+[Preflop shove or fold](#preflop-shove-or-fold).
 
 A river spot:
 
@@ -263,12 +276,63 @@ a turn spot past the river card.
   chips from the start of the spot, with both players on their average
   strategies afterwards, and `null` when no opponent combo reaches the node.
 
+## Preflop shove or fold
+
+`chop-solver preflop` and `preflop::solve_preflop` solve the heads-up game
+where the opener folds or raises to `open`, the responder folds or goes all
+in, and the opener folds or calls. Every line ends in a fold or an all-in,
+so the values come straight from all-in equities and need no postflop solve.
+A full-range spot solves to 0.01% of the pot in about 100 iterations and
+well under a second.
+
+The button opens to 2.5 with 20 behind and the small blind has folded:
+
+```json
+{
+  "stack": 20,
+  "responder_posted": 1,
+  "dead": 0.5,
+  "open": 2.5,
+  "target_exploitability": 0.01,
+  "max_iterations": 10000
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `stack` | yes | Chips each player started the hand with, counting what they posted. |
+| `open` | yes | What the opener raises to. More than either player posted and less than `stack`. |
+| `opener_posted`, `responder_posted` | no | Blind or ante each player has already put in. Default 0. |
+| `dead` | no | Chips in the pot from players who have folded. Default 0. |
+| `opener_range`, `responder_range` | no | Weighted ranges each player starts with. Default every hand. |
+| `opener_may_fold` | no | Whether the opener may fold instead of opening. With `false`, every hand in `opener_range` opens. Default `true`. |
+| `target_exploitability` | yes | Stop once exploitability is at or under this percent of the pot. |
+| `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
+| `max_seconds` | no | Stop after this many seconds. |
+| `threads` | no | Threads for the CLI. Default 2. |
+
+The output has `stopped`, `iterations`, `exploitability_pct` and `seconds`
+as a postflop solve does, and three `nodes` in the same shape: the opener's
+first decision (`fold`, `raise`), the responder facing the open (`fold`,
+`all_in`) and the opener facing the shove (`fold`, `call`). The opener is
+player 0. The pot is what has been posted, so folding at once has an EV of
+zero and folding to the shove loses what the open added. With
+`opener_may_fold` off, the first node has `raise` as its only action.
+
+The equities come from `data/preflop_equity.bin`, which ships with the crate
+and holds how many of the 1,712,304 boards each hand wins against each other
+hand. `equity::equities` reads it, and
+`cargo run --release --example equity_table OUT.bin` rebuilds it from the
+hand evaluator in about ten seconds.
+
 ## Accuracy
 
 `bench/` holds 60 turn and river spots solved with GTOpen. The ignored tests
 in `tests/bench.rs` solve each one and check that every top action matches
 GTOpen's. `tests/known_games.rs` checks toy games whose equilibrium is known
-in closed form.
+in closed form. `tests/preflop.rs` does the same for the preflop game and
+checks its exploitability against a best response worked out one pair of
+hands at a time.
 
 ## Development
 

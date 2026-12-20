@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `chop-solver preflop` and `preflop::solve_preflop` solve the heads-up
+  preflop game where one player opens and the other shoves or folds, from
+  blinds, an open size, a stack and optional ranges.
+- `equity::equities` gives the preflop all-in equity of every pair of hands,
+  from a table shipped with the crate.
+- Flop, turn and river results are unchanged.
+
 ## 0.4.0 (2026-12-18)
 
 - Flop spots: a three-card board with `flop`, `turn` and `river` menus deals

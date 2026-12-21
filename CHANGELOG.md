@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The crate's homepage and the README point at https://chop.poker. Results are unchanged.
+
 ## 0.5.2 (2026-12-20)
 
 - `chop-solver preflop-deep` and `preflop::deep::solve_deep` solve the

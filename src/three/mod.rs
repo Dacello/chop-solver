@@ -107,6 +107,9 @@ impl ThreeSpot {
         if self.max_seconds.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
             return Err("max_seconds must be positive".into());
         }
+        if self.max_memory_mb == Some(0) {
+            return Err("max_memory_mb must be at least 1".into());
+        }
         if self.lines.len() > MAX_LINES {
             return Err(format!("at most {MAX_LINES} lines"));
         }

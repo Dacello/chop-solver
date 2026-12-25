@@ -111,7 +111,15 @@ fn solved_turn(spot: &Value, seed: Option<u64>) -> ThreeSolution {
     }
     spot["target_exploitability"] = json!(0.3);
     spot["max_iterations"] = json!(1000);
-    spot["lines"] = json!([[], ["check"], ["check", "check"]]);
+    let bet = format!("bet:{}", 0.66 * spot["pot"].as_f64().unwrap());
+    spot["lines"] = json!([
+        [],
+        ["check"],
+        ["check", "check"],
+        [bet],
+        [bet, "call"],
+        ["check", "check", bet]
+    ]);
     spot["start_seed"] = json!(seed);
     let spot: ThreeSpot = serde_json::from_value(spot).unwrap();
     solve_three(&spot).unwrap()
@@ -126,13 +134,22 @@ fn turns_reach_the_target_and_a_second_starting_point_agrees() {
         for out in [&a, &b] {
             assert!(out.exploitability_pct <= 0.3, "turn {i}: {:?}", out.gains_pct);
             assert!(
-                out.gains_pct.iter().all(|g| *g < 0.9),
+                out.gains_pct.iter().all(|g| *g < 0.5),
                 "turn {i}: {:?}",
                 out.gains_pct
             );
             let pot = spots[i]["pot"].as_f64().unwrap();
             let total: f64 = out.values.iter().sum();
             assert!((total - pot).abs() < 1e-3 * pot, "turn {i}: {:?}", out.values);
+        }
+        let pot = spots[i]["pot"].as_f64().unwrap();
+        for (x, y) in a.values.iter().zip(&b.values) {
+            assert!(
+                (x - y).abs() < 2e-3 * pot,
+                "turn {i}: {:?} vs {:?}",
+                a.values,
+                b.values
+            );
         }
         let (share, gap) = agreement(&a, &b);
         println!("turn {i}: same top action or within 5 points on {share:.3} of reach, mean gap {gap:.3}");

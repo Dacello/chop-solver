@@ -234,6 +234,8 @@ fn refuses_turns_it_cannot_solve() {
     spot.max_iterations = 1;
     spot.max_memory_mb = Some(1);
     assert!(solve_three(&spot).unwrap_err().contains("more than 1"));
+    spot.max_memory_mb = Some(0);
+    assert!(solve_three(&spot).unwrap_err().contains("at least 1"));
     spot.max_memory_mb = None;
     spot.lines = vec![vec!["check".into(); 4]];
     assert!(solve_three(&spot).unwrap_err().contains("past the river card"));

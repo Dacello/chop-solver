@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-25)
 
 - Three-player turn spots: a four-card board with a `turn` menu in a
   `chop-solver three` spot plays the turn, all 48 river cards and the river.

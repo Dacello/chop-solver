@@ -317,27 +317,43 @@ fn train(g: &Game, node: &mut Tree, t: usize, reach: &Reach, keep: Keep) -> Vec<
     }
 }
 
-/// Player `t`'s values per hand with the others on their average strategies
-/// and `t` on its average strategy, or on its best reply when `best` is set.
-fn value(g: &Game, node: &Tree, t: usize, reach: &Reach, best: bool) -> Vec<f32> {
+/// Player `t`'s values per hand with the others on their average strategies.
+struct Values {
+    /// With `t` on its average strategy.
+    average: Vec<f32>,
+    /// With `t` on its best reply.
+    best: Vec<f32>,
+}
+
+fn value(g: &Game, node: &Tree, t: usize, reach: &Reach) -> Values {
     let n = g.hands[t].len();
     let [a, b] = others(t);
+    let same = |values: Vec<f32>| Values {
+        best: values.clone(),
+        average: values,
+    };
     if nobody(&reach[a]) || nobody(&reach[b]) {
-        return vec![0.0; n];
+        return same(vec![0.0; n]);
     }
     match node {
         Tree::End { folded, put, pots } => {
             let mut out = vec![0.0; n];
             end_values(t, &g.hands, views(reach), *folded, *put, pots, &mut out);
-            out
+            same(out)
         }
         Tree::River(children) => {
-            let values: Vec<Vec<f32>> = children
+            let (average, best): (Vec<_>, Vec<_>) = children
                 .par_iter()
                 .zip(&g.rivers)
-                .map(|(child, r)| value(&r.game, child, t, &r.reach(reach), best))
-                .collect();
-            over_rivers(g, t, &values)
+                .map(|(child, r)| {
+                    let v = value(&r.game, child, t, &r.reach(reach));
+                    (v.average, v.best)
+                })
+                .unzip();
+            Values {
+                average: over_rivers(g, t, &average),
+                best: over_rivers(g, t, &best),
+            }
         }
         Tree::Decision {
             player,
@@ -348,32 +364,31 @@ fn value(g: &Game, node: &Tree, t: usize, reach: &Reach, best: bool) -> Vec<f32>
         } => {
             let p = *player;
             let strategy = averaged(sum, actions.len(), g.hands[p].len());
-            let mut out = vec![if best && p == t { f32::NEG_INFINITY } else { 0.0 }; n];
-            let values: Vec<Vec<f32>> = children
+            let values: Vec<Values> = children
                 .par_iter()
                 .enumerate()
                 .map(|(k, child)| {
                     if p == t {
-                        value(g, child, t, reach, best)
+                        value(g, child, t, reach)
                     } else {
-                        value(g, child, t, &after(reach, p, &strategy, k), best)
+                        value(g, child, t, &after(reach, p, &strategy, k))
                     }
                 })
                 .collect();
+            let mut average = vec![0.0; n];
+            let mut best = vec![if p == t { f32::NEG_INFINITY } else { 0.0 }; n];
             for (k, v) in values.iter().enumerate() {
-                if p != t {
-                    out.iter_mut().zip(v).for_each(|(o, v)| *o += v);
-                    continue;
-                }
                 for h in 0..n {
-                    out[h] = if best {
-                        out[h].max(v[h])
+                    if p == t {
+                        average[h] += strategy[k * n + h] * v.average[h];
+                        best[h] = best[h].max(v.best[h]);
                     } else {
-                        out[h] + strategy[k * n + h] * v[h]
-                    };
+                        average[h] += v.average[h];
+                        best[h] += v.best[h];
+                    }
                 }
             }
-            out
+            Values { average, best }
         }
     }
 }
@@ -384,12 +399,15 @@ fn gains(g: &Game, root: &Tree, start: &Reach, pot: f64) -> ([f64; 3], [f64; 3])
     let mut dealt = vec![0.0; g.hands[0].len()];
     deals(0, &g.hands, views(start), &mut dealt);
     let all: f64 = dealt.iter().zip(&start[0]).map(|(d, w)| (d * w) as f64).sum();
-    let mean = |t: usize, best: bool| -> f64 {
-        let v = value(g, root, t, start, best);
+    let mean = |t: usize, v: &[f32]| -> f64 {
         v.iter().zip(&start[t]).map(|(v, w)| (v * w) as f64).sum::<f64>() / all
     };
-    let values = [0, 1, 2].map(|t| mean(t, false));
-    let gains = [0, 1, 2].map(|t| (mean(t, true) - values[t]) / pot * 100.0);
+    let (mut gains, mut values) = ([0.0; 3], [0.0; 3]);
+    for t in 0..3 {
+        let v = value(g, root, t, start);
+        values[t] = mean(t, &v.average);
+        gains[t] = (mean(t, &v.best) - values[t]) / pot * 100.0;
+    }
     (gains, values)
 }
 
@@ -446,7 +464,7 @@ fn report(g: &Game, root: &Tree, start: &Reach, line: &[String]) -> Result<NodeR
     let p = *player;
     let n = g.hands[p].len();
     let strategy = averaged(sum, actions.len(), n);
-    let values: Vec<Vec<f32>> = children.iter().map(|c| value(g, c, p, &reach, false)).collect();
+    let values: Vec<Vec<f32>> = children.iter().map(|c| value(g, c, p, &reach).average).collect();
     let mut dealt = vec![0.0; n];
     deals(p, &g.hands, views(&reach), &mut dealt);
     let most = dealt.iter().copied().fold(f32::MIN_POSITIVE, f32::max);

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Three-player turn and river spots solve faster. Their results move
+  slightly, because sums are added up in a different order.
+- Heads-up and preflop results are unchanged.
+
 ## 0.6.0 (2026-12-25)
 
 - Three-player turn spots: a four-card board with a `turn` menu in a

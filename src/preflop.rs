@@ -419,7 +419,7 @@ fn cards(index: usize) -> String {
 /// `value` per unit of opponent weight, or `None` when no opponent hand gets
 /// here.
 fn per_deal(value: f32, opponents: f32) -> Option<f32> {
-    (opponents > 1e-6).then(|| value / opponents)
+    (opponents > 1e-6).then_some(value / opponents)
 }
 
 fn share(part: &[f32], whole: &[f32]) -> f32 {

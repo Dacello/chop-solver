@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Three-player turn spots: a four-card board with a `turn` menu in a
+  `chop-solver three` spot plays the turn, all 48 river cards and the river.
+  `max_memory_mb` refuses a three-player spot that needs more memory, with a
+  default of 1024 for turn spots.
+- `ThreeSpot` has new fields and `three::Node` a new variant, so Rust code
+  that builds or matches them needs a change. JSON inputs don't.
+- Heads-up, preflop and three-player river results are unchanged.
+
 ## 0.5.2 (2026-12-20)
 
 - `chop-solver preflop-deep` and `preflop::deep::solve_deep` solve the

@@ -699,7 +699,7 @@ fn report(g: &Game, node: &Node, reach: &[PerCombo; 2], average: &Profile, out: 
                 reach: (pairs / g.deals) as f32,
                 opener_range: range_string(&reach[OPENER]),
                 responder_range: range_string(&reach[RESPONDER]),
-                value_sum: (pairs > 1e-9 * g.deals).then(|| (values / pairs) as f32),
+                value_sum: (pairs > 1e-9 * g.deals).then_some((values / pairs) as f32),
             });
         }
         Node::Fold { .. } | Node::AllIn => {}

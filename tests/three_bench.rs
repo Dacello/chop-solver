@@ -136,5 +136,9 @@ fn turns_reach_the_target_and_a_second_starting_point_agrees() {
         }
         let (share, gap) = agreement(&a, &b);
         println!("turn {i}: same top action or within 5 points on {share:.3} of reach, mean gap {gap:.3}");
+        assert!(
+            share > 0.95 && gap < 0.05,
+            "turn {i}: {share:.3} of reach, mean gap {gap:.3}"
+        );
     }
 }

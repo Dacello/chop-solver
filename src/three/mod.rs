@@ -1,5 +1,5 @@
-//! Three-player river spots: the input, the betting tree and who is paid
-//! what where it ends.
+//! Three-player turn and river spots: the input, the betting tree and who
+//! is paid what where it ends.
 //!
 //! Players are numbered in the order they act. Values are chips from the
 //! start of the spot, as in [`crate::solve`]. All three players can win the
@@ -9,6 +9,7 @@
 pub mod solve;
 pub mod values;
 
+use crate::cards::parse_board;
 use crate::spot::{
     default_raise_cap, default_threads, default_threshold, Menu, MAX_CHIPS, MAX_ITERATIONS, MAX_LINES,
     MAX_RAISE_CAP,
@@ -16,29 +17,34 @@ use crate::spot::{
 use crate::tree::{Action, Kind};
 use serde::Deserialize;
 
-/// Nodes a three-player tree may have.
+/// Nodes a three-player tree may have, counting what follows the river card
+/// once.
 const MAX_NODES: usize = 200_000;
 
 const SAME: f32 = 1e-3;
 
-/// A three-player spot at the start of the river. Amounts are in chips (any
-/// unit, usually big blinds).
+/// A three-player spot at the start of the turn or the river. Amounts are in
+/// chips (any unit, usually big blinds).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThreeSpot {
-    /// Five cards.
+    /// Four cards for a turn spot, five for a river spot.
     pub board: String,
     /// Each player's weighted range, first to act first.
     pub ranges: [String; 3],
-    /// The pot at the start of the river. All three players can win it.
+    /// The pot at the start of the street. All three players can win it.
     pub pot: f32,
-    /// Chips each player has behind at the start of the river.
+    /// Chips each player has behind at the start of the street.
     pub stacks: [f32; 3],
+    /// Sizes on the turn. Required for a turn spot and not read for a river
+    /// spot.
+    #[serde(default)]
+    pub turn: Option<Menu>,
     pub river: Menu,
     /// A bet or raise that would put in at least this share of the chips the
     /// player has behind becomes an all-in.
     #[serde(default = "default_threshold")]
     pub allin_threshold: f32,
-    /// Raises allowed, not counting the first bet.
+    /// Raises allowed per street, not counting the first bet.
     #[serde(default = "default_raise_cap")]
     pub raise_cap: u32,
     /// Stop once the players' mean best-response gain is at or under this
@@ -50,7 +56,12 @@ pub struct ThreeSpot {
     /// Stop after this many seconds even if the target isn't reached.
     #[serde(default)]
     pub max_seconds: Option<f64>,
-    /// Decision nodes to report, each a line of actions from the root.
+    /// Refuse a spot whose regrets, strategy sums and nodes would need more
+    /// memory. A turn spot without it may take 1024 MB.
+    #[serde(default)]
+    pub max_memory_mb: Option<usize>,
+    /// Decision nodes to report, each a line of actions from the root. In a
+    /// turn spot they are turn decisions.
     #[serde(default)]
     pub lines: Vec<Vec<String>>,
     /// Starts the solve from random regrets drawn with this seed, to check
@@ -72,9 +83,14 @@ impl ThreeSpot {
         {
             return Err(format!("stacks must be between 0 and {MAX_CHIPS}"));
         }
-        self.river.validate("river")?;
-        if self.river.donk.is_some() || self.river.bet_geometric {
-            return Err("a three-player river menu takes no donk or geometric sizes".into());
+        for (street, menu) in [("turn", self.turn.as_ref()), ("river", Some(&self.river))] {
+            let Some(menu) = menu else { continue };
+            menu.validate(street)?;
+            if menu.donk.is_some() || menu.bet_geometric {
+                return Err(format!(
+                    "a three-player {street} menu takes no donk or geometric sizes"
+                ));
+            }
         }
         if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
             return Err("allin_threshold must be in (0, 1]".into());
@@ -96,6 +112,16 @@ impl ThreeSpot {
         }
         Ok(())
     }
+
+    /// Whether the spot starts on the turn, from the cards on its board.
+    fn on_turn(&self) -> Result<bool, String> {
+        match parse_board(&self.board)?.len() {
+            4 if self.turn.is_none() => Err("a turn spot needs a turn menu".into()),
+            4 => Ok(true),
+            5 => Ok(false),
+            _ => Err("a three-player spot needs a four-card (turn) or five-card (river) board".into()),
+        }
+    }
 }
 
 /// One pot: the main pot or a side pot.
@@ -106,8 +132,8 @@ pub struct Layer {
     pub eligible: [bool; 3],
 }
 
-/// Splits the starting pot and what each player put in on the river into
-/// the main pot and side pots. A folded player's chips stay in.
+/// Splits the starting pot and what each player put in since into the main
+/// pot and side pots. A folded player's chips stay in.
 pub fn layers(pot: f32, put: [f32; 3], folded: [bool; 3]) -> Vec<Layer> {
     let mut levels: Vec<f32> = (0..3).filter(|&i| !folded[i]).map(|i| put[i]).collect();
     levels.sort_by(f32::total_cmp);
@@ -153,10 +179,12 @@ pub enum Node {
         actions: Vec<Action>,
         children: Vec<Node>,
     },
+    /// The river card is dealt, and what follows is the same for every card.
+    River(Box<Node>),
     /// The betting is over: one player is left, or the hands are shown.
     End {
         folded: [bool; 3],
-        /// Chips each player put in on the river.
+        /// Chips each player put in from the start of the spot.
         put: [f32; 3],
         pots: Vec<Layer>,
     },
@@ -164,6 +192,11 @@ pub enum Node {
 
 #[derive(Clone)]
 struct State {
+    /// Whether the river card is still to come.
+    turn: bool,
+    /// Chips each player put in on earlier streets.
+    before: [f32; 3],
+    /// Chips each player put in on this street.
     put: [f32; 3],
     folded: [bool; 3],
     player: usize,
@@ -182,14 +215,15 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// The most player `p` can put in: their stack, or the biggest stack
-    /// among the others still in if that is less.
+    /// The most player `p` can put in on this street: what is left of their
+    /// stack, or of the biggest stack among the others still in if that is
+    /// less.
     fn limit(&self, s: &State, p: usize) -> f32 {
         let others = (0..3)
             .filter(|&o| o != p && !s.folded[o])
             .map(|o| self.spot.stacks[o])
             .fold(0.0, f32::max);
-        self.spot.stacks[p].min(others)
+        self.spot.stacks[p].min(others) - s.before[p]
     }
 
     fn can_act(&self, s: &State, p: usize) -> bool {
@@ -197,12 +231,19 @@ impl Builder<'_> {
     }
 
     fn pot(&self, s: &State) -> f32 {
-        self.spot.pot + s.put.iter().sum::<f32>()
+        self.spot.pot + s.before.iter().sum::<f32>() + s.put.iter().sum::<f32>()
+    }
+
+    fn menu(&self, s: &State) -> &Menu {
+        match &self.spot.turn {
+            Some(turn) if s.turn => turn,
+            _ => &self.spot.river,
+        }
     }
 
     fn actions(&self, s: &State) -> Vec<Action> {
         let p = s.player;
-        let menu = &self.spot.river;
+        let menu = self.menu(s);
         let top = s.put.iter().copied().fold(0.0, f32::max);
         let facing = top - s.put[p];
         let behind = self.limit(s, p) - s.put[p];
@@ -272,20 +313,52 @@ impl Builder<'_> {
 
     fn end(&mut self, s: &State) -> Node {
         self.nodes += 1;
+        let put = [0, 1, 2].map(|i| s.before[i] + s.put[i]);
         Node::End {
             folded: s.folded,
-            put: s.put,
-            pots: layers(self.spot.pot, s.put, s.folded),
+            put,
+            pots: layers(self.spot.pot, put, s.folded),
         }
     }
 
+    /// What follows the turn's betting when two or more players are still
+    /// in: the river card, then the river's betting if anyone has chips.
+    fn river(&mut self, s: &State) -> Node {
+        self.nodes += 1;
+        let before = [0, 1, 2].map(|i| s.before[i] + s.put[i]);
+        let river = self.street(false, before, s.folded);
+        Node::River(Box::new(self.node(river)))
+    }
+
+    /// The start of a street, before anyone has acted on it.
+    fn street(&self, turn: bool, before: [f32; 3], folded: [bool; 3]) -> State {
+        let mut s = State {
+            turn,
+            before,
+            put: [0.0; 3],
+            folded,
+            // the search for who acts next starts after this player
+            player: 2,
+            raises: 0,
+            last_raise: 0.0,
+            pending: 0,
+            answered: [None; 3],
+        };
+        s.pending = (0..3).filter(|&i| self.can_act(&s, i)).count();
+        s
+    }
+
     /// The node the betting has reached: the next player's decision, or the
-    /// end once nobody is left to act.
+    /// river card or the end once nobody is left to act.
     fn node(&mut self, mut s: State) -> Node {
         let live = s.folded.iter().filter(|f| !**f).count();
         let next = (1..=3).map(|k| (s.player + k) % 3).find(|&i| self.can_act(&s, i));
         let (Some(next), true) = (next, live > 1 && s.pending > 0) else {
-            return self.end(&s);
+            return if s.turn && live > 1 {
+                self.river(&s)
+            } else {
+                self.end(&s)
+            };
         };
         s.player = next;
         self.nodes += 1;
@@ -328,21 +401,12 @@ impl Builder<'_> {
     }
 }
 
-/// The spot's betting tree and its number of nodes.
+/// The spot's betting tree and its number of nodes, counting what follows
+/// the river card once.
 pub fn build(spot: &ThreeSpot) -> Result<(Node, usize), String> {
     spot.validate()?;
     let mut builder = Builder { spot, nodes: 0 };
-    let mut start = State {
-        put: [0.0; 3],
-        folded: [false; 3],
-        // the search for who acts next starts after this player
-        player: 2,
-        raises: 0,
-        last_raise: 0.0,
-        pending: 0,
-        answered: [None; 3],
-    };
-    start.pending = (0..3).filter(|&i| builder.can_act(&start, i)).count();
+    let start = builder.street(spot.on_turn()?, [0.0; 3], [false; 3]);
     if start.pending < 2 {
         return Err("at least two players need chips behind".into());
     }
@@ -373,6 +437,7 @@ mod tests {
         for &k in path {
             match node {
                 Node::Decision { children, .. } => node = &children[k],
+                Node::River(next) => panic!("{path:?} runs past the river card: {next:?}"),
                 Node::End { .. } => panic!("{path:?} runs past the end"),
             }
         }
@@ -384,14 +449,14 @@ mod tests {
             Node::Decision { player, actions, .. } => {
                 (*player, actions.iter().map(|a| (a.kind, a.amount)).collect())
             }
-            Node::End { .. } => panic!("not a decision"),
+            _ => panic!("not a decision"),
         }
     }
 
     fn ended(node: &Node) -> ([bool; 3], [f32; 3], &[Layer]) {
         match node {
             Node::End { folded, put, pots } => (*folded, *put, pots),
-            Node::Decision { .. } => panic!("not an end"),
+            _ => panic!("not an end"),
         }
     }
 
@@ -473,6 +538,7 @@ mod tests {
     fn ends(node: &Node, pot: f32, out: &mut Vec<([bool; 3], [f32; 3])>) {
         match node {
             Node::Decision { children, .. } => children.iter().for_each(|c| ends(c, pot, out)),
+            Node::River(next) => ends(next, pot, out),
             Node::End { folded, put, pots } => {
                 let held: f32 = pots.iter().map(|p| p.amount).sum();
                 assert!(
@@ -641,5 +707,78 @@ mod tests {
         let (folded, _, pots) = ended(at(&root, &[1, 1]));
         assert_eq!(folded, [false; 3]);
         assert_eq!(pots, [layer(10.0, [true; 3]), layer(10.0, [true, false, true])]);
+    }
+
+    fn turn_tree(stacks: &str, turn: &str, river: &str) -> Node {
+        let mut s = spot(stacks, river);
+        s.board = "Kd 3h Ad 6h".into();
+        s.turn = Some(serde_json::from_str(turn).unwrap());
+        build(&s).unwrap().0
+    }
+
+    fn river(node: &Node) -> &Node {
+        match node {
+            Node::River(next) => next,
+            _ => panic!("not a river card"),
+        }
+    }
+
+    #[test]
+    fn the_river_starts_a_new_street_with_the_turn_bets_in_the_pot() {
+        let root = turn_tree(
+            "[100, 100, 100]",
+            r#"{"bet": [50], "raise": [100], "allin": false}"#,
+            r#"{"bet": [100], "raise": [100], "allin": false}"#,
+        );
+        // checked through, the river starts with the first player and the same pot
+        let checked = river(at(&root, &[0, 0, 0]));
+        assert_eq!(look(checked), (0, vec![(Kind::Check, 0.0), (Kind::Bet, 10.0)]));
+        // a bet of 5 and two calls make a pot of 25, and river amounts start again from zero
+        let called = river(at(&root, &[1, 1, 1]));
+        assert_eq!(look(called), (0, vec![(Kind::Check, 0.0), (Kind::Bet, 25.0)]));
+        let (folded, put, pots) = ended(at(called, &[1, 1, 0]));
+        assert_eq!((folded, put), ([false, false, true], [30.0, 30.0, 5.0]));
+        assert_eq!(pots, [layer(75.0, [true, true, false])]);
+        // a player who folded on the turn doesn't act on the river
+        let two = river(at(&root, &[1, 0, 1]));
+        assert_eq!(look(two).0, 0);
+        assert_eq!(look(at(two, &[0])).0, 2);
+        // a turn bet that everyone folds to ends the hand without a river card
+        assert_eq!(ended(at(&root, &[1, 0, 0])).1, [5.0, 0.0, 0.0]);
+        let mut all = Vec::new();
+        ends(&root, 10.0, &mut all);
+        assert!(all.iter().all(|(_, put)| put.iter().all(|p| *p <= 100.0)));
+    }
+
+    #[test]
+    fn a_turn_all_in_leaves_the_river_to_the_others() {
+        let menu = r#"{"bet": [100], "raise": [], "allin": false}"#;
+        let root = turn_tree("[100, 8, 40]", menu, menu);
+        // a bet of 10, the short stack all in for 8, and a call: a pot of 38
+        let next = river(at(&root, &[1, 1, 1]));
+        assert_eq!(look(next), (0, vec![(Kind::Check, 0.0), (Kind::AllIn, 30.0)]));
+        assert_eq!(look(at(next, &[0])).0, 2);
+        let (folded, put, pots) = ended(at(next, &[1, 1]));
+        assert_eq!((folded, put), ([false; 3], [40.0, 8.0, 40.0]));
+        assert_eq!(pots, [layer(34.0, [true; 3]), layer(64.0, [true, false, true])]);
+        // with nobody left who can bet, the river card goes straight to the showdown
+        let runout = river(at(&root, &[1, 1, 0]));
+        assert_eq!(ended(runout).1, [10.0, 8.0, 0.0]);
+        let mut all = Vec::new();
+        ends(&root, 10.0, &mut all);
+    }
+
+    #[test]
+    fn the_board_says_which_street_a_spot_starts_on() {
+        let mut s = spot("[100, 100, 100]", ONE_BET);
+        let river_nodes = build(&s).unwrap().1;
+        s.turn = Some(s.river.clone());
+        assert_eq!(build(&s).unwrap().1, river_nodes);
+        s.board = "Kd 3h Ad 6h".into();
+        assert!(build(&s).unwrap().1 > river_nodes);
+        s.turn = None;
+        assert!(build(&s).unwrap_err().contains("turn menu"));
+        s.board = "Kd 3h Ad".into();
+        assert!(build(&s).unwrap_err().contains("five-card"));
     }
 }

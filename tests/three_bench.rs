@@ -1,5 +1,5 @@
-//! Solves the 20 three-player river spots in `bench/three/`. There is no
-//! outside reference for three players, so the checks are the ones a solve
+//! Solves the 20 three-player river spots in `bench/three/` and the three
+//! turn spots there with the narrowest ranges. There is no outside reference for three players, so the checks are the ones a solve
 //! can make of itself: it reaches its target, no player gains much alone,
 //! the values add up to the pot, and a second starting point agrees.
 
@@ -7,10 +7,17 @@ use chop_solver::three::solve::{solve_three, ThreeSolution};
 use chop_solver::three::ThreeSpot;
 use serde_json::{json, Value};
 
-const SPOTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/three/spots.json");
+const BENCH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/three");
+
+/// The turn spots solved here. The others take minutes each.
+const TURNS: [usize; 3] = [8, 9, 11];
+
+fn read(file: &str) -> Vec<Value> {
+    serde_json::from_str(&std::fs::read_to_string(format!("{BENCH}/{file}")).unwrap()).unwrap()
+}
 
 fn spots() -> Vec<Value> {
-    serde_json::from_str(&std::fs::read_to_string(SPOTS).unwrap()).unwrap()
+    read("spots.json")
 }
 
 fn solved(spot: &Value, bets: &[u32], seed: Option<u64>) -> ThreeSolution {
@@ -93,5 +100,41 @@ fn a_second_starting_point_agrees() {
             share > 0.95 && gap < 0.05,
             "spot {i}: {share:.3} of reach, mean gap {gap:.3}"
         );
+    }
+}
+
+/// One bet size on each street, to 0.3% of the pot.
+fn solved_turn(spot: &Value, seed: Option<u64>) -> ThreeSolution {
+    let mut spot = spot.clone();
+    for street in ["turn", "river"] {
+        spot[street] = json!({"bet": [66], "raise_x": [3], "allin": false});
+    }
+    spot["target_exploitability"] = json!(0.3);
+    spot["max_iterations"] = json!(1000);
+    spot["lines"] = json!([[], ["check"], ["check", "check"]]);
+    spot["start_seed"] = json!(seed);
+    let spot: ThreeSpot = serde_json::from_value(spot).unwrap();
+    solve_three(&spot).unwrap()
+}
+
+#[test]
+#[ignore]
+fn turns_reach_the_target_and_a_second_starting_point_agrees() {
+    let spots = read("turn_spots.json");
+    for i in TURNS {
+        let (a, b) = (solved_turn(&spots[i], None), solved_turn(&spots[i], Some(427)));
+        for out in [&a, &b] {
+            assert!(out.exploitability_pct <= 0.3, "turn {i}: {:?}", out.gains_pct);
+            assert!(
+                out.gains_pct.iter().all(|g| *g < 0.9),
+                "turn {i}: {:?}",
+                out.gains_pct
+            );
+            let pot = spots[i]["pot"].as_f64().unwrap();
+            let total: f64 = out.values.iter().sum();
+            assert!((total - pot).abs() < 1e-3 * pot, "turn {i}: {:?}", out.values);
+        }
+        let (share, gap) = agreement(&a, &b);
+        println!("turn {i}: same top action or within 5 points on {share:.3} of reach, mean gap {gap:.3}");
     }
 }

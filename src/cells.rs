@@ -10,7 +10,7 @@ pub enum Storage {
     #[default]
     F32,
     /// 16-bit integers with a scale per combo: a little over half the
-    /// memory, a little slower, and slightly less precise.
+    /// memory, about 15% slower, and slightly less precise.
     I16,
 }
 

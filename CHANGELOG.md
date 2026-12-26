@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-25)
 
 - Three-player turn and river spots solve more than twice as fast. Their
   results move slightly, because sums are added up in a different order.
@@ -8,6 +8,9 @@
 - The crate's homepage and the README point at https://chop.poker.
 
 ## 0.6.0 (2026-12-25)
+
+Tagged but never published to crates.io. These changes first shipped there in
+0.6.1.
 
 - Three-player turn spots: a four-card board with a `turn` menu in a
   `chop-solver three` spot plays the turn, all 48 river cards and the river.

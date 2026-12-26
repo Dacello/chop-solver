@@ -200,6 +200,7 @@ has behind at the start of the street.
 | `after` | no | Actions already taken on the street, see below. The tree starts at the decision they lead to. |
 | `lines` | no | Decisions to report, see below. |
 | `root_values` | no | Whether to report every combo's value at the start of the spot for both players, see Output. Default `false`. |
+| `locks` | no | Decisions where one player's play is fixed for some hands, see below. |
 
 A bet menu:
 
@@ -267,6 +268,34 @@ from a bet a player has already made:
 - EVs are still chips from the start of the street, so folding to the bet
   is worth zero to a player who has put nothing in, and minus their own
   chips to one who has.
+
+### Locks
+
+A lock fixes how one player plays some hands at one decision. The solve
+finds the other player's best play against that, and the locked player's
+best play everywhere else:
+
+```json
+"locks": [
+  {"line": ["check"], "hands": "7s6s,A5s", "strategy": {"check": 1}}
+]
+```
+
+- `line` names the decision as an entry in `lines` does. Unlike those, it
+  may go on to later streets, with a step for each card dealt: a card such
+  as `"Kh"`, or `"*"` for every card.
+- `hands` is a range without weights. Without it the lock covers the whole
+  range of the player who acts there.
+- `strategy` gives how often the locked hands take each action, keyed by a
+  step such as `check` or `bet:6.6`. The frequencies add up to 1, and
+  actions left out get zero.
+- When two locks cover the same hand at the same decision, the later one
+  wins. A spot takes at most 64 locks.
+- `exploitability_pct` then counts only the play a player can change: a
+  best reply keeps the player's own locks.
+
+[docs/node-locking.md](docs/node-locking.md) has the details, including
+which suit swaps a lock keeps. Three-player spots refuse locks.
 
 ## Output
 

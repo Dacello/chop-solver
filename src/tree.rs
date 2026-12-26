@@ -3,6 +3,8 @@
 
 use crate::cards::Card;
 use crate::cells::Cells;
+use crate::lock::{Live, Locked, Spec, Step};
+use crate::range::Combo;
 use crate::spot::{Menu, Spot};
 use serde::Serialize;
 
@@ -70,7 +72,10 @@ pub struct Deal {
 
 pub enum Node {
     Decision {
-        player: usize,
+        player: u8,
+        /// One more than the index of the decision's lock table, or zero
+        /// when nothing is locked here.
+        lock: u32,
         actions: Vec<Action>,
         children: Vec<Node>,
         regret: Cells,
@@ -112,6 +117,8 @@ struct State {
     aggressor: Option<usize>,
     /// Who last bet or raised on the street before.
     last_aggressor: Option<usize>,
+    /// The locks whose lines pass through here.
+    locks: Vec<Live>,
 }
 
 /// Steps an `after` line may have.
@@ -129,6 +136,7 @@ fn start(spot: &Spot, street: Street) -> Result<State, String> {
         raises: 0,
         aggressor: None,
         last_aggressor: None,
+        locks: Vec::new(),
     };
     if spot.after.len() > MAX_AFTER {
         return Err(format!("after takes at most {MAX_AFTER} steps"));
@@ -215,6 +223,14 @@ pub struct Builder<'a> {
     /// Set once the tree outgrows its node or memory budget; an allocating
     /// builder then stops adding decisions.
     pub over_budget: bool,
+    specs: &'a [Spec],
+    ranges: [&'a [Combo]; 2],
+    /// The lock tables built so far, each with the player, the number of
+    /// actions and the locks it was built from.
+    locked: Vec<(usize, usize, Vec<u32>, Locked)>,
+    /// Whether each lock has reached a decision.
+    landed: Vec<bool>,
+    lock_error: Option<String>,
 }
 
 /// Nodes a turn or river tree may have, whatever its memory.
@@ -248,7 +264,99 @@ impl<'a> Builder<'a> {
             },
             allocate: true,
             over_budget: false,
+            specs: &[],
+            ranges: [&[], &[]],
+            locked: Vec::new(),
+            landed: Vec::new(),
+            lock_error: None,
         }
+    }
+
+    /// Has the tree carry the spot's locks, for players holding `ranges`.
+    pub(crate) fn with_locks(mut self, specs: &'a [Spec], ranges: [&'a [Combo]; 2]) -> Self {
+        self.specs = specs;
+        self.ranges = ranges;
+        self.landed = vec![false; specs.len()];
+        self
+    }
+
+    /// The lock tables the tree's decisions index, or what is wrong with a
+    /// lock. Call it once the tree is built.
+    pub(crate) fn locked(&mut self) -> Result<Vec<Locked>, String> {
+        if let Some(error) = self.lock_error.take() {
+            return Err(error);
+        }
+        if let Some(i) = self.landed.iter().position(|landed| !landed) {
+            return Err(crate::lock::named(i, "its line doesn't lead to a decision"));
+        }
+        Ok(std::mem::take(&mut self.locked)
+            .into_iter()
+            .map(|entry| entry.3)
+            .collect())
+    }
+
+    /// Notes that lock `lock` can't be placed. The first problem is the one
+    /// reported.
+    fn fail(&mut self, lock: u32, error: &str) {
+        self.lock_error
+            .get_or_insert_with(|| crate::lock::named(lock as usize, error));
+    }
+
+    /// Notes that the lines of `locks` run past the end of the hand.
+    fn fail_all(&mut self, locks: &[Live]) {
+        if let Some(first) = locks.first() {
+            self.fail(first.lock, "its line doesn't lead to a decision");
+        }
+    }
+
+    /// Sorts the locks arriving at a decision: the id of the table for those
+    /// that end here (zero for none), and for each action the locks that go
+    /// on through it.
+    fn lock_here(&mut self, live: Vec<Live>, player: usize, actions: &[Action]) -> (u32, Vec<Vec<Live>>) {
+        if live.is_empty() {
+            return (0, Vec::new());
+        }
+        let specs = self.specs;
+        let mut routes = vec![Vec::new(); actions.len()];
+        let mut here: Vec<u32> = Vec::new();
+        for l in live {
+            match specs[l.lock as usize].steps.get(l.at as usize) {
+                None => here.push(l.lock),
+                Some(Step::Act(token)) => match crate::solve::pick(actions, token) {
+                    Ok(k) => routes[k].push(Live {
+                        lock: l.lock,
+                        at: l.at + 1,
+                    }),
+                    Err(e) => self.fail(l.lock, &format!("line: {e}")),
+                },
+                Some(_) => self.fail(l.lock, "its line has a card where a player acts"),
+            }
+        }
+        if here.is_empty() {
+            return (0, routes);
+        }
+        for &i in &here {
+            self.landed[i as usize] = true;
+        }
+        let known = self
+            .locked
+            .iter()
+            .position(|(p, a, which, _)| *p == player && *a == actions.len() && *which == here);
+        let index = match known {
+            Some(index) => index,
+            None => match Locked::at(specs, &here, actions, self.ranges[player]) {
+                Ok(table) => {
+                    self.node_bytes += table.bytes();
+                    self.locked.push((player, actions.len(), here, table));
+                    self.locked.len() - 1
+                }
+                Err(e) => {
+                    self.lock_error.get_or_insert(e);
+                    return (0, routes);
+                }
+            },
+        };
+        (index as u32 + 1, routes)
     }
 
     /// A builder that counts the whole tree without allocating it, and sets
@@ -263,7 +371,10 @@ impl<'a> Builder<'a> {
     /// Builds the tree from the node the spot's `after` line leads to.
     /// `Spot::validate` has checked the line.
     pub fn build(&mut self) -> Node {
-        let state = start(self.spot, self.street).expect("a validated after line");
+        let mut state = start(self.spot, self.street).expect("a validated after line");
+        state.locks = (0..self.specs.len() as u32)
+            .map(|lock| Live { lock, at: 0 })
+            .collect();
         self.decision(state)
     }
 
@@ -402,7 +513,7 @@ impl<'a> Builder<'a> {
         node
     }
 
-    fn decision(&mut self, s: State) -> Node {
+    fn decision(&mut self, mut s: State) -> Node {
         self.nodes += 1;
         let actions = self.actions(&s);
         let m = self.combos[s.player];
@@ -417,13 +528,22 @@ impl<'a> Builder<'a> {
                 board: s.board,
             };
         }
-        let children = actions.iter().map(|a| self.child(&s, a)).collect();
+        let (lock, mut routes) = self.lock_here(std::mem::take(&mut s.locks), s.player, &actions);
+        let children = actions
+            .iter()
+            .enumerate()
+            .map(|(k, a)| {
+                let locks = routes.get_mut(k).map(std::mem::take).unwrap_or_default();
+                self.child(&s, a, locks)
+            })
+            .collect();
         if !self.allocate {
             return Self::placeholder();
         }
         let size = actions.len() * m;
         Node::Decision {
-            player: s.player,
+            player: s.player as u8,
+            lock,
             actions,
             children,
             regret: Cells::zeros(size, m, self.spot.storage),
@@ -431,10 +551,14 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn child(&mut self, s: &State, a: &Action) -> Node {
+    fn child(&mut self, s: &State, a: &Action, locks: Vec<Live>) -> Node {
         let p = s.player;
         let o = 1 - p;
         let mut next = s.clone();
+        if a.kind == Kind::Fold {
+            self.fail_all(&locks);
+        }
+        next.locks = locks;
         let added = a.amount - s.street[p];
         next.street[p] = a.amount;
         next.total[p] += added;
@@ -464,10 +588,11 @@ impl<'a> Builder<'a> {
     fn end_street(&mut self, s: State) -> Node {
         let (next, slot): (Street, fn(usize, Card) -> usize) = match s.on {
             Street::River => {
+                self.fail_all(&s.locks);
                 return self.terminal(Node::Showdown {
                     total: s.total,
                     board: s.board,
-                })
+                });
             }
             Street::Flop => (Street::Turn, |_, card| card as usize),
             // a turn spot's own board is its slot, so the river card's slot
@@ -480,9 +605,37 @@ impl<'a> Builder<'a> {
         let deals = &all[s.board];
         let cards = (52 - 4 - if next == Street::Turn { 3 } else { 4 }) as f32;
         let all_in = self.behind(&s, 0) <= SAME || self.behind(&s, 1) <= SAME;
+        let specs = self.specs;
+        let step = |l: &Live| specs[l.lock as usize].steps.get(l.at as usize);
+        if let Some(l) = s
+            .locks
+            .iter()
+            .find(|l| !matches!(step(l), Some(Step::Card(_) | Step::AnyCard)))
+        {
+            self.fail(
+                l.lock,
+                "its line needs a card, or \"*\", where the next card is dealt",
+            );
+        }
         let children = deals
             .iter()
             .map(|deal| {
+                let locks: Vec<Live> = s
+                    .locks
+                    .iter()
+                    .filter(|l| match step(l) {
+                        Some(Step::Card(card)) => *card == deal.card,
+                        Some(Step::AnyCard) => true,
+                        _ => false,
+                    })
+                    .map(|l| Live {
+                        lock: l.lock,
+                        at: l.at + 1,
+                    })
+                    .collect();
+                if all_in && next == Street::River {
+                    self.fail_all(&locks);
+                }
                 let state = State {
                     on: next,
                     board: slot(s.board, deal.card),
@@ -492,6 +645,7 @@ impl<'a> Builder<'a> {
                     raises: 0,
                     aggressor: None,
                     last_aggressor: s.aggressor,
+                    locks,
                 };
                 match (all_in, next) {
                     (true, Street::River) => self.terminal(Node::Showdown {

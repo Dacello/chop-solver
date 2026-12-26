@@ -68,11 +68,17 @@ pub struct ThreeSpot {
     /// that different starting points reach the same strategy.
     #[serde(default)]
     pub start_seed: Option<u64>,
+    /// Locks, which three-player spots refuse.
+    #[serde(default)]
+    pub locks: Vec<serde_json::Value>,
 }
 
 impl ThreeSpot {
     /// Rejects input that is malformed or would build an unreasonable tree.
     pub fn validate(&self) -> Result<(), String> {
+        if !self.locks.is_empty() {
+            return Err("three-player spots don't take locks".into());
+        }
         if !(self.pot.is_finite() && self.pot > 0.0 && self.pot <= MAX_CHIPS) {
             return Err(format!("pot must be positive and at most {MAX_CHIPS}"));
         }

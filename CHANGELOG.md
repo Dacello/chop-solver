@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Node locking: a heads-up spot takes `locks`, each fixing one player's
+  strategy for some hands at one decision on any street of the spot. The
+  solve finds the best play around them, and exploitability counts only the
+  play a player can change. See `docs/node-locking.md`.
+- `Spot` and `ThreeSpot` have a new `locks` field and `tree::Node::Decision`
+  a new `lock` field, with `player` now a `u8`, so Rust code that builds or
+  matches them needs a change. JSON inputs don't.
+- Results for spots without locks are unchanged.
+
 ## 0.6.1 (2026-12-25)
 
 - Three-player turn and river spots solve more than twice as fast. Their

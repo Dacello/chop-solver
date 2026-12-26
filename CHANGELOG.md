@@ -5,6 +5,7 @@
 - Three-player turn and river spots solve more than twice as fast. Their
   results move slightly, because sums are added up in a different order.
 - Heads-up and preflop results are unchanged.
+- The crate's homepage and the README point at https://chop.poker.
 
 ## 0.6.0 (2026-12-25)
 

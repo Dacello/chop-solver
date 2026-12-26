@@ -18,7 +18,7 @@ or folds, exactly, from a table of all-in equities, and the deeper game where
 the other may also call or 3-bet, given a value for each hand on the flops
 that follow.
 
-It powers the on-demand solves in [Chop](https://github.com/Dacello/chop_poker),
+It powers the on-demand solves in [Chop Poker](https://chop.poker),
 a GTO poker trainer, but takes poker inputs only and has nothing specific to
 that app.
 

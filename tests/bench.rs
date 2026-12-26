@@ -1,4 +1,4 @@
-//! Checks the solver against GTOpen on the 60 spots in `bench/`: for one
+//! Checks the solver against GTOpen on the 60 spots in `bench/spots/`: for one
 //! hand per spot, how often we take GTOpen's most frequent action must be
 //! within 0.15 of how often GTOpen takes it. River spots run by default; turn
 //! spots are slow in a debug build and run with `--ignored`.

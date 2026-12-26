@@ -4,8 +4,9 @@
 [![docs.rs](https://img.shields.io/docsrs/chop-solver)](https://docs.rs/chop-solver)
 [![CI](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/Dacello/chop-solver/actions/workflows/ci.yml)
 
-A heads-up no-limit hold'em solver for flop, turn and river spots, written in
-Rust. It uses Discounted CFR (Brown and Sandholm 2019) and measures
+A no-limit hold'em solver written in Rust: heads-up flop, turn and river
+spots, the heads-up preflop game, and turn and river spots with three
+players. It uses Discounted CFR (Brown and Sandholm 2019) and measures
 exploitability with an exact best response.
 
 You give it a board, two weighted ranges, the pot, the effective stack, a
@@ -18,13 +19,20 @@ or folds, exactly, from a table of all-in equities, and the deeper game where
 the other may also call or 3-bet, given a value for each hand on the flops
 that follow.
 
+With three players it solves turn and river spots with a stack per player
+and side pots, and reports what each player could gain by changing only
+their own play. See
+[Three players on the turn and river](#three-players-on-the-turn-and-river)
+for what such a solve does and doesn't show.
+
 It powers the on-demand solves in [Chop Poker](https://chop.poker),
 a GTO poker trainer, but takes poker inputs only and has nothing specific to
 that app.
 
 ## Scope
 
-- Heads-up, two players. Turn and river spots can also have three players.
+- Two players, or three on the turn and river. Three-player flops and
+  three-player preflop aren't solved.
 - Flop, turn and river spots. A flop spot deals every turn and river card,
   a turn spot every river card.
 - Before the flop, the game where the responder shoves or folds against an
@@ -36,6 +44,7 @@ that app.
   memory, and `chop-solver estimate` sizes a spot before solving it. A flop
   spot with wide ranges and one bet and raise size per street needs about
   2.8 GB, or 1.7 GB with `"storage": "i16"`.
+- No rake, node locking or saved solutions.
 
 ## Install
 
@@ -61,7 +70,8 @@ chop-solver solve spot.json --threads 2
 
 It reads one spot from a JSON file and prints the solution as JSON on
 stdout. Errors go to stderr with a non-zero exit code. `--threads` overrides
-the spot's `threads` field.
+the spot's `threads` field. Unless `max_seconds` stops it, a heads-up solve
+gives the same result on any number of threads.
 
 ```sh
 chop-solver estimate spot.json
@@ -92,6 +102,13 @@ chop-solver preflop-deep preflop.json --threads 2
 
 It solves a preflop spot with calls and 3-bets, described under
 [Preflop with calls and 3-bets](#preflop-with-calls-and-3-bets).
+
+```sh
+chop-solver three three.json --threads 2
+```
+
+It solves a turn or river spot with three players, described under
+[Three players on the turn and river](#three-players-on-the-turn-and-river).
 
 A river spot:
 
@@ -196,7 +213,7 @@ has behind at the start of the street.
 | `raise_cap` | no | Raises allowed per street after the first bet. Default 3, at most 8. |
 | `max_memory_mb` | no | Refuse spots whose tree, regrets, strategy sums and showdown tables would need more memory than this. Default 1024. |
 | `isomorphism` | no | Where two suits can be swapped without changing the board or either range, turn and river cards that differ only by that swap share one subtree. Default `true`. |
-| `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 20% slower. Default `"f32"`. |
+| `storage` | no | `"f32"` or `"i16"`. 16-bit regrets and strategy sums take about half the memory, so trees twice the size fit in `max_memory_mb`, and solve about 15% slower. Default `"f32"`. |
 | `after` | no | Actions already taken on the street, see below. The tree starts at the decision they lead to. |
 | `lines` | no | Decisions to report, see below. |
 | `root_values` | no | Whether to report every combo's value at the start of the spot for both players, see Output. Default `false`. |
@@ -581,7 +598,8 @@ river spot with three players, each with their own stack.
 
 A turn spot plays the turn, each of the 48 river cards and the river. Every
 card is solved on its own, without grouping suits or hands, so a turn takes
-minutes where a river takes seconds. Its `lines` are turn decisions; a line
+from tens of seconds to minutes where a river takes a second or two. Its
+`lines` are turn decisions; a line
 can't go past the river card. Action amounts are what a player has put in
 on the street, and EVs and `values` count chips from the start of the spot.
 
@@ -610,9 +628,10 @@ unexploitable.
 
 ## Accuracy
 
-`bench/` holds 60 turn and river spots solved with GTOpen. The ignored tests
-in `tests/bench.rs` solve each one and check that every top action matches
-GTOpen's. `bench/three/` holds 20 three-player river spots; the ignored
+`bench/spots/` holds 40 river and 20 turn spots solved with GTOpen.
+`tests/bench.rs` solves each one and checks that the top action matches
+GTOpen's; the turn spots are among the ignored tests. `bench/three/` holds
+20 three-player river spots; the ignored
 tests in `tests/three_bench.rs` solve each with one bet size and half of
 them with five, and check that it reaches 0.1% of the pot, that no player
 gains more than 0.3% alone and that solves from two starting points agree.
@@ -633,7 +652,7 @@ shove-or-fold solve when the call and the 3-bet are off.
 ```sh
 cargo build --release
 RAYON_NUM_THREADS=2 cargo test --release                       # unit and toy-game tests
-RAYON_NUM_THREADS=2 cargo test --release -- --include-ignored  # plus the 60 bench spots
+RAYON_NUM_THREADS=2 cargo test --release -- --include-ignored  # plus the slow bench tests
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 ```
@@ -651,6 +670,9 @@ tests. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
   Information", NeurIPS 2007.
 - Nick Abou Risk and Duane Szafron, "Using Counterfactual Regret
   Minimization to Create Competitive Multiplayer Poker Agents", AAMAS 2010.
+- Michael Johanson, Kevin Waugh, Michael Bowling and Martin Zinkevich,
+  "Accelerating Best Response Calculation in Large Extensive Games", IJCAI
+  2011, for showdown values in one pass over hands sorted by strength.
 
 ## License
 

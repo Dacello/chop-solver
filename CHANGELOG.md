@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-- The crate's homepage and the README point at https://chop.poker. Results are unchanged.
+- Three-player turn and river spots solve more than twice as fast. Their
+  results move slightly, because sums are added up in a different order.
+- Heads-up and preflop results are unchanged.
+- The crate's homepage and the README point at https://chop.poker.
+
+## 0.6.0 (2026-12-25)
+
+- Three-player turn spots: a four-card board with a `turn` menu in a
+  `chop-solver three` spot plays the turn, all 48 river cards and the river.
+  `max_memory_mb` refuses a three-player spot that needs more memory, with a
+  default of 1024 for turn spots.
+- `ThreeSpot` has new fields and `three::Node` a new variant, so Rust code
+  that builds or matches them needs a change. JSON inputs don't.
+- Heads-up, preflop and three-player river results are unchanged.
 
 ## 0.5.2 (2026-12-20)
 

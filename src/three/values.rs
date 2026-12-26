@@ -9,18 +9,28 @@ use crate::eval::evaluate;
 use crate::range::Combo;
 use std::cell::RefCell;
 
+const CARDS: usize = 52;
+
+/// A value for each card.
+type PerCard = [f64; CARDS];
+
 thread_local! {
-    /// The sweep's sets, empty between calls: every hand, the weaker hands
-    /// and the tied hands, for each of the two opponents.
-    static SETS: RefCell<[Set; 6]> = RefCell::new(std::array::from_fn(|_| Set::new()));
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::new());
 }
 
 /// One player's hands with their strengths on the board.
 pub struct Hands {
     pub combos: Vec<Combo>,
     pub strength: Vec<u32>,
-    /// Hand indices from the weakest to the strongest.
-    order: Vec<usize>,
+    /// The hands from the weakest to the strongest.
+    order: Vec<Ranked>,
+}
+
+/// A hand's place in [`Hands`], with its cards and strength.
+struct Ranked {
+    hand: usize,
+    cards: [usize; 2],
+    strength: u32,
 }
 
 impl Hands {
@@ -33,8 +43,17 @@ impl Hands {
                 evaluate(&cards)
             })
             .collect();
-        let mut order: Vec<usize> = (0..combos.len()).collect();
-        order.sort_by_key(|&i| strength[i]);
+        let mut order: Vec<Ranked> = combos
+            .iter()
+            .zip(&strength)
+            .enumerate()
+            .map(|(hand, (c, &strength))| Ranked {
+                hand,
+                cards: cards(c),
+                strength,
+            })
+            .collect();
+        order.sort_by_key(|r| r.strength);
         Hands {
             combos,
             strength,
@@ -55,111 +74,204 @@ fn cards(c: &Combo) -> [usize; 2] {
     [c.cards[0] as usize, c.cards[1] as usize]
 }
 
+/// An opponent's hand that gets to the end being valued.
+struct Member {
+    cards: [usize; 2],
+    strength: u32,
+    reach: f64,
+}
+
 /// Reach for a set of one player's hands: by pair of cards, by card and in
 /// total.
 struct Set {
-    pair: Vec<f64>,
-    card: [f64; 52],
+    pair: Box<[PerCard; CARDS]>,
+    card: PerCard,
     total: f64,
 }
 
 impl Set {
     fn new() -> Set {
         Set {
-            pair: vec![0.0; 52 * 52],
-            card: [0.0; 52],
+            pair: Box::new([[0.0; CARDS]; CARDS]),
+            card: [0.0; CARDS],
             total: 0.0,
         }
     }
 
     fn add(&mut self, [a, b]: [usize; 2], reach: f64) {
-        self.pair[a * 52 + b] += reach;
-        self.pair[b * 52 + a] += reach;
+        self.pair[a][b] += reach;
+        self.pair[b][a] += reach;
         self.card[a] += reach;
         self.card[b] += reach;
         self.total += reach;
     }
 
     /// Empties a set that holds only `members`.
-    fn clear(&mut self, members: &[([usize; 2], f64)]) {
-        for &([a, b], _) in members {
-            self.pair[a * 52 + b] = 0.0;
-            self.pair[b * 52 + a] = 0.0;
+    fn clear(&mut self, members: &[Member]) {
+        for m in members {
+            let [a, b] = m.cards;
+            self.pair[a][b] = 0.0;
+            self.pair[b][a] = 0.0;
         }
-        self.card = [0.0; 52];
+        self.card = [0.0; CARDS];
         self.total = 0.0;
     }
 
-    fn of([a, b]: [usize; 2], set: &Set) -> f64 {
-        set.pair[a * 52 + b]
+    fn of(&self, [a, b]: [usize; 2]) -> f64 {
+        self.pair[a][b]
+    }
+
+    /// The reach of the hands that share no card with `h`.
+    fn free(&self, h: [usize; 2]) -> f64 {
+        self.total - self.card[h[0]] - self.card[h[1]] + self.of(h)
+    }
+
+    /// The reach on each card among the hands that share no card with `h`.
+    #[inline(always)]
+    fn free_cards(&self, h: [usize; 2]) -> PerCard {
+        let (with_0, with_1) = (&self.pair[h[0]], &self.pair[h[1]]);
+        let mut out: PerCard = std::array::from_fn(|c| self.card[c] - with_0[c] - with_1[c]);
+        out[h[0]] = 0.0;
+        out[h[1]] = 0.0;
+        out
     }
 }
 
 /// The reach two sets give to the same pair of cards, multiplied: by card
 /// and in total.
-#[derive(Clone, Copy)]
 struct Shared {
-    card: [f64; 52],
+    card: PerCard,
     total: f64,
 }
 
 impl Shared {
-    const NONE: Shared = Shared {
-        card: [0.0; 52],
-        total: 0.0,
-    };
-
-    /// Over `members` of one set, against the other set.
-    fn over(members: &[([usize; 2], f64)], other: &Set) -> Shared {
-        let mut out = Shared::NONE;
-        for &([a, b], reach) in members {
-            let both = reach * other.pair[a * 52 + b];
-            out.card[a] += both;
-            out.card[b] += both;
-            out.total += both;
+    fn new() -> Shared {
+        Shared {
+            card: [0.0; CARDS],
+            total: 0.0,
         }
-        out
     }
 
-    fn add(&mut self, other: &Shared) {
-        for (x, y) in self.card.iter_mut().zip(&other.card) {
-            *x += y;
+    fn add(&mut self, [a, b]: [usize; 2], both: f64) {
+        // a hand only one set holds adds nothing
+        if both != 0.0 {
+            self.card[a] += both;
+            self.card[b] += both;
+            self.total += both;
         }
-        self.total += other.total;
     }
+
+    /// Without the pairs that hold a card of `h`. `own` is the product for
+    /// `h` itself.
+    fn free(&self, h: [usize; 2], own: f64) -> f64 {
+        self.total - self.card[h[0]] - self.card[h[1]] + own
+    }
+}
+
+/// The sum of the products, in eight running sums so it vectorizes.
+#[inline(always)]
+fn dot(x: &PerCard, y: &PerCard) -> f64 {
+    let mut sums = [0.0; 8];
+    let ((xs, x_rest), (ys, y_rest)) = (x.as_chunks::<8>(), y.as_chunks::<8>());
+    for (x, y) in xs.iter().zip(ys) {
+        for i in 0..8 {
+            sums[i] += x[i] * y[i];
+        }
+    }
+    let rest: f64 = x_rest.iter().zip(y_rest).map(|(x, y)| x * y).sum();
+    sums.iter().sum::<f64>() + rest
 }
 
 /// The reach of every pair of one hand from `a` and one from `b` where the
 /// two and the hand `h` share no card.
+#[inline(always)]
 fn pairs(a: &Set, b: &Set, shared: &Shared, h: [usize; 2]) -> f64 {
-    let [h0, h1] = h;
-    let (own_a, own_b) = (Set::of(h, a), Set::of(h, b));
-    let free_a = a.total - a.card[h0] - a.card[h1] + own_a;
-    let free_b = b.total - b.card[h0] - b.card[h1] + own_b;
-    let (a0, a1) = (&a.pair[h0 * 52..h0 * 52 + 52], &a.pair[h1 * 52..h1 * 52 + 52]);
-    let (b0, b1) = (&b.pair[h0 * 52..h0 * 52 + 52], &b.pair[h1 * 52..h1 * 52 + 52]);
-    // pairs that share a card, counted once per shared card
-    let on = |c: usize| (a.card[c] - a0[c] - a1[c]) * (b.card[c] - b0[c] - b1[c]);
-    let clash: f64 = (0..52).map(on).sum::<f64>() - on(h0) - on(h1);
-    // the same two cards in both hands were counted twice
-    let same = shared.total - shared.card[h0] - shared.card[h1] + own_a * own_b;
-    free_a * free_b - clash + same
+    // pairs that share a card come out once per shared card, so the same two
+    // cards in both hands go back in
+    let clash = dot(&a.free_cards(h), &b.free_cards(h));
+    a.free(h) * b.free(h) - clash + shared.free(h, a.of(h) * b.of(h))
 }
 
-/// The pots player `t` can win, added up by which opponents contest them:
-/// neither, the first, the second, or both.
-fn contested(t: usize, folded: [bool; 3], pots: &[Layer]) -> [f64; 4] {
-    let [a, b] = others(t);
-    let mut out = [0.0; 4];
-    for pot in pots.iter().filter(|p| p.eligible[t] && !folded[t]) {
-        let (ca, cb) = (pot.eligible[a] && !folded[a], pot.eligible[b] && !folded[b]);
-        out[usize::from(ca) + 2 * usize::from(cb)] += pot.amount as f64;
+/// What player `t` can win, by which opponents contest it.
+struct Pots {
+    alone: f64,
+    /// Contested by one opponent only.
+    one: [f64; 2],
+    both: f64,
+}
+
+impl Pots {
+    fn new(t: usize, folded: [bool; 3], pots: &[Layer]) -> Pots {
+        let [a, b] = others(t);
+        let mut out = Pots {
+            alone: 0.0,
+            one: [0.0; 2],
+            both: 0.0,
+        };
+        for pot in pots.iter().filter(|p| p.eligible[t] && !folded[t]) {
+            let amount = pot.amount as f64;
+            match (pot.eligible[a] && !folded[a], pot.eligible[b] && !folded[b]) {
+                (false, false) => out.alone += amount,
+                (true, false) => out.one[0] += amount,
+                (false, true) => out.one[1] += amount,
+                (true, true) => out.both += amount,
+            }
+        }
+        out
     }
-    out
 }
 
 pub(crate) fn others(t: usize) -> [usize; 2] {
     [(t + 1) % 3, (t + 2) % 3]
+}
+
+/// Each opponent's hands that lose to the hand being valued, with the ones
+/// that tie it at half their reach.
+struct Beaten {
+    sets: [Set; 2],
+    /// Each opponent's beaten hands with all of the other's.
+    with_all: [Shared; 2],
+    /// Both opponents' beaten hands.
+    with_each_other: Shared,
+}
+
+impl Beaten {
+    /// Adds hands of opponent `k` at `share` of their reach.
+    fn add(&mut self, k: usize, hands: &[Member], share: f64, all: &[Set; 2]) {
+        for m in hands {
+            let reach = m.reach * share;
+            self.with_all[k].add(m.cards, reach * all[1 - k].of(m.cards));
+            self.with_each_other
+                .add(m.cards, reach * self.sets[1 - k].of(m.cards));
+            self.sets[k].add(m.cards, reach);
+        }
+    }
+}
+
+/// Working space. The sets are empty between calls, and each pair of them is
+/// the two opponents'.
+struct Scratch {
+    /// The hands that get here, weakest first.
+    members: [Vec<Member>; 2],
+    all: [Set; 2],
+    beaten: Beaten,
+    tied: [Set; 2],
+}
+
+impl Scratch {
+    fn new() -> Scratch {
+        let sets = || [Set::new(), Set::new()];
+        Scratch {
+            members: [Vec::new(), Vec::new()],
+            all: sets(),
+            beaten: Beaten {
+                sets: sets(),
+                with_all: [Shared::new(), Shared::new()],
+                with_each_other: Shared::new(),
+            },
+            tied: sets(),
+        }
+    }
 }
 
 /// Player `t`'s value for each hand at an end of the tree, summed over the
@@ -173,137 +285,128 @@ pub fn end_values(
     pots: &[Layer],
     out: &mut [f32],
 ) {
-    SETS.with_borrow_mut(|sets| {
-        let [a, b] = others(t);
-        let members = [a, b].map(|o| -> Vec<([usize; 2], f64)> {
-            (0..hands[o].len())
-                .map(|i| (cards(&hands[o].combos[i]), reach[o][i] as f64))
-                .collect()
-        });
-        let (all, rest) = sets.split_at_mut(2);
-        let (less, tied) = rest.split_at_mut(2);
-        for k in 0..2 {
-            for &(c, r) in &members[k] {
-                all[k].add(c, r);
+    SCRATCH.with_borrow_mut(|scratch| {
+        for (k, o) in others(t).into_iter().enumerate() {
+            scratch.members[k].clear();
+            for r in &hands[o].order {
+                let reach = reach[o][r.hand] as f64;
+                if reach != 0.0 {
+                    scratch.all[k].add(r.cards, reach);
+                    scratch.members[k].push(Member {
+                        cards: r.cards,
+                        strength: r.strength,
+                        reach,
+                    });
+                }
             }
         }
-        sweep(t, hands, reach, folded, put, pots, out, &members, all, less, tied);
-        for k in 0..2 {
-            all[k].clear(&members[k]);
-            less[k].clear(&members[k]);
+        let [all_a, all_b] = &scratch.all;
+        let mut shared = Shared::new();
+        for m in &scratch.members[0] {
+            shared.add(m.cards, m.reach * all_b.of(m.cards));
         }
+        let won = Pots::new(t, folded, pots);
+        let cost = put[t] as f64;
+        if won.one[0] + won.one[1] + won.both <= SAME as f64 {
+            for (o, c) in out.iter_mut().zip(&hands[t].combos) {
+                *o = ((won.alone - cost) * pairs(all_a, all_b, &shared, cards(c))) as f32;
+            }
+        } else {
+            showdown(&hands[t], &won, cost, &shared, scratch, out);
+        }
+        for (k, members) in scratch.members.iter().enumerate() {
+            scratch.all[k].clear(members);
+            scratch.beaten.sets[k].clear(members);
+            scratch.beaten.with_all[k] = Shared::new();
+        }
+        scratch.beaten.with_each_other = Shared::new();
     });
 }
 
-/// The work of [`end_values`], with `all` filled and `less` and `tied` empty.
-#[allow(clippy::too_many_arguments)]
-fn sweep(
-    t: usize,
-    hands: &[Hands; 3],
-    reach: [&[f32]; 3],
-    folded: [bool; 3],
-    put: [f32; 3],
-    pots: &[Layer],
-    out: &mut [f32],
-    members: &[Vec<([usize; 2], f64)>; 2],
-    all: &[Set],
-    less: &mut [Set],
-    tied: &mut [Set],
-) {
-    let [a, b] = others(t);
-    let both = Shared::over(&members[0], &all[1]);
-    let [alone, with_a, with_b, with_both] = contested(t, folded, pots);
-    let cost = put[t] as f64;
-    if with_a + with_b + with_both <= SAME as f64 {
-        for (o, c) in out.iter_mut().zip(&hands[t].combos) {
-            *o = ((alone - cost) * pairs(&all[0], &all[1], &both, cards(c))) as f32;
-        }
-        return;
-    }
-
-    // sweep up the strengths: `less` holds the opponents' weaker hands and
-    // `tied` the ones as strong as the hands being valued
-    // shared reach for each pair of sets, indexed by `LESS`, `TIED` and `ALL`
-    const LESS: usize = 0;
-    const TIED: usize = 1;
-    const ALL: usize = 2;
-    let mut shared = [[Shared::NONE; 3]; 3];
-    shared[ALL][ALL] = both;
-    let mut at = [0usize; 3];
-    let next = |at: &[usize; 3]| {
-        [t, a, b]
-            .iter()
-            .enumerate()
-            .filter_map(|(k, &p)| hands[p].order.get(at[k]).map(|&i| hands[p].strength[i]))
-            .min()
-    };
-    while let Some(strength) = next(&at) {
-        let mut group: [Vec<([usize; 2], f64)>; 2] = [Vec::new(), Vec::new()];
-        for (k, o) in [a, b].into_iter().enumerate() {
-            while let Some(&i) = hands[o].order.get(at[k + 1]) {
-                if hands[o].strength[i] != strength {
-                    break;
-                }
-                group[k].push((cards(&hands[o].combos[i]), reach[o][i] as f64));
-                at[k + 1] += 1;
-            }
-            for &(c, r) in &group[k] {
-                tied[k].add(c, r);
-            }
-        }
-        shared[TIED][ALL] = Shared::over(&group[0], &all[1]);
-        shared[TIED][LESS] = Shared::over(&group[0], &less[1]);
-        shared[TIED][TIED] = Shared::over(&group[0], &tied[1]);
-        shared[ALL][TIED] = Shared::over(&group[1], &all[0]);
-        shared[LESS][TIED] = Shared::over(&group[1], &less[0]);
-        let ties = [!group[0].is_empty(), !group[1].is_empty()];
-
-        while let Some(&i) = hands[t].order.get(at[0]) {
-            if hands[t].strength[i] != strength {
-                break;
-            }
-            at[0] += 1;
-            let h = cards(&hands[t].combos[i]);
-            let sum = |x: usize, y: usize| {
-                let set = |k: usize, which: usize| match which {
-                    LESS => &less[k],
-                    TIED => &tied[k],
-                    _ => &all[k],
-                };
-                // an empty tie adds nothing
-                if (x == TIED && !ties[0]) || (y == TIED && !ties[1]) {
-                    return 0.0;
-                }
-                pairs(set(0, x), set(1, y), &shared[x][y], h)
+/// Values where an opponent contests a pot, in one sweep up `own`'s
+/// strengths. `shared` is for the two `all` sets.
+///
+/// Each value is a sum over pairs of opponent hands. A pot one opponent
+/// contests pays its share of that opponent's `beaten` hands. A pot both
+/// contest pays all of it against two weaker hands, half against a weaker
+/// one and a tie, and a third against two ties. Pairs from the two `beaten`
+/// sets count two ties as a quarter, so a twelfth more goes to those.
+fn showdown(own: &Hands, won: &Pots, cost: f64, shared: &Shared, scratch: &mut Scratch, out: &mut [f32]) {
+    let Scratch {
+        members,
+        all,
+        beaten,
+        tied,
+    } = scratch;
+    let [all_a, all_b] = &*all;
+    let base = won.alone - cost;
+    // an opponent who contests no pot is never beaten
+    let contests = won.one.map(|pot| pot + won.both > 0.0);
+    // how many of each opponent's hands are already in `beaten`
+    let mut done = [0; 2];
+    for group in own.order.chunk_by(|x, y| x.strength == y.strength) {
+        let strength = group[0].strength;
+        let ties = [0, 1].map(|k| {
+            let from = |at: usize, below: u32| {
+                at + members[k][at..].iter().take_while(|m| m.strength < below).count()
             };
-            let mut value = (alone - cost) * sum(ALL, ALL);
-            if with_a > 0.0 {
-                value += with_a * (sum(LESS, ALL) + sum(TIED, ALL) / 2.0);
+            let start = from(done[k], strength);
+            start..from(start, strength + 1)
+        });
+        for k in (0..2).filter(|&k| contests[k]) {
+            beaten.add(k, &members[k][done[k]..ties[k].start], 1.0, all);
+            beaten.add(k, &members[k][ties[k].clone()], 0.5, all);
+        }
+        let mut tied_both = Shared::new();
+        let two_ties = won.both > 0.0 && ties.iter().all(|t| !t.is_empty());
+        if two_ties {
+            for k in 0..2 {
+                for m in &members[k][ties[k].clone()] {
+                    tied[k].add(m.cards, m.reach);
+                }
             }
-            if with_b > 0.0 {
-                value += with_b * (sum(ALL, LESS) + sum(ALL, TIED) / 2.0);
+            for m in &members[0][ties[0].clone()] {
+                tied_both.add(m.cards, m.reach * tied[1].of(m.cards));
             }
-            if with_both > 0.0 {
-                let split = (sum(TIED, LESS) + sum(LESS, TIED)) / 2.0 + sum(TIED, TIED) / 3.0;
-                value += with_both * (sum(LESS, LESS) + split);
-            }
-            out[i] = value as f32;
         }
 
-        // the tied hands are weaker than everything still to come
-        let (tied_less, less_tied, tied_tied) = (shared[TIED][LESS], shared[LESS][TIED], shared[TIED][TIED]);
-        shared[LESS][LESS].add(&tied_less);
-        shared[LESS][LESS].add(&less_tied);
-        shared[LESS][LESS].add(&tied_tied);
-        let (tied_all, all_tied) = (shared[TIED][ALL], shared[ALL][TIED]);
-        shared[LESS][ALL].add(&tied_all);
-        shared[ALL][LESS].add(&all_tied);
-        for k in 0..2 {
-            for &(c, r) in &group[k] {
-                less[k].add(c, r);
+        let [beaten_a, beaten_b] = &beaten.sets;
+        for &Ranked { hand, cards: h, .. } in group {
+            // the four products of `pairs`, weighted by what each pays, with
+            // the second opponent's side added up first
+            let (rest_a, rest_b, lose_b) = (all_a.free_cards(h), all_b.free_cards(h), beaten_b.free_cards(h));
+            let (free_b, free_lose_b) = (all_b.free(h), beaten_b.free(h));
+            let side = |all: f64, beaten: f64| -> PerCard {
+                std::array::from_fn(|c| all * rest_b[c] + beaten * lose_b[c])
+            };
+            let (own_a, own_b) = (all_a.of(h), all_b.of(h));
+            let (own_lose_a, own_lose_b) = (beaten_a.of(h), beaten_b.of(h));
+            let mut value = all_a.free(h) * (base * free_b + won.one[1] * free_lose_b)
+                - dot(&rest_a, &side(base, won.one[1]))
+                + base * shared.free(h, own_a * own_b)
+                + won.one[1] * beaten.with_all[1].free(h, own_a * own_lose_b);
+            if contests[0] {
+                value += beaten_a.free(h) * (won.one[0] * free_b + won.both * free_lose_b)
+                    - dot(&beaten_a.free_cards(h), &side(won.one[0], won.both))
+                    + won.one[0] * beaten.with_all[0].free(h, own_lose_a * own_b)
+                    + won.both * beaten.with_each_other.free(h, own_lose_a * own_lose_b);
             }
-            tied[k].clear(&group[k]);
+            if two_ties {
+                value += won.both / 12.0 * pairs(&tied[0], &tied[1], &tied_both, h);
+            }
+            out[hand] = value as f32;
         }
+
+        for k in 0..2 {
+            let ties = &members[k][ties[k].clone()];
+            if contests[k] {
+                beaten.add(k, ties, 0.5, all);
+            }
+            if two_ties {
+                tied[k].clear(ties);
+            }
+        }
+        done = ties.map(|t| t.end);
     }
 }
 

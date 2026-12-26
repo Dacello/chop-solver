@@ -1409,7 +1409,7 @@ mod tests {
                     assert!(out.iter().any(|&x| x != 0.0));
                     for (c, &x) in game.combos[t].iter().zip(out) {
                         if c.holds(deal.card) {
-                            assert_eq!(x.to_bits(), 0, "{:?} on {}", c.cards, card_name(deal.card));
+                            assert_eq!(x.to_bits(), 0, "{:?} on card {}", c.cards, deal.card);
                             held += 1;
                         }
                     }

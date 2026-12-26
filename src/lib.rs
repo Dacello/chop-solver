@@ -30,6 +30,7 @@ pub mod cards;
 pub mod cells;
 pub mod equity;
 pub mod eval;
+mod lock;
 pub mod preflop;
 pub mod range;
 pub mod solve;

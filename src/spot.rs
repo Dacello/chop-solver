@@ -1,6 +1,7 @@
 //! What a solve is asked to do, as read from JSON.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 use crate::cells::Storage;
 
@@ -64,6 +65,9 @@ const MAX_SIZES: usize = 10;
 pub(crate) const MAX_RAISE_CAP: u32 = 8;
 pub(crate) const MAX_ITERATIONS: u32 = 100_000;
 pub(crate) const MAX_LINES: usize = 64;
+const MAX_LOCKS: usize = 64;
+/// Steps a lock's line may have, cards included.
+const MAX_LOCK_STEPS: usize = 48;
 
 impl Menu {
     pub(crate) fn validate(&self, street: &str) -> Result<(), String> {
@@ -164,7 +168,48 @@ impl Spot {
         if self.lines.len() > MAX_LINES {
             return Err(format!("at most {MAX_LINES} lines"));
         }
+        if self.locks.len() > MAX_LOCKS {
+            return Err(format!("at most {MAX_LOCKS} locks"));
+        }
+        for (i, lock) in self.locks.iter().enumerate() {
+            lock.validate().map_err(|e| crate::lock::named(i, &e))?;
+        }
         crate::tree::check_after(self)?;
+        Ok(())
+    }
+}
+
+/// One player's play fixed for some hands at one decision.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Lock {
+    /// The decision, as a line of actions from the root like an entry in
+    /// `lines`. Past the spot's street it has a step for each card dealt: a
+    /// card such as "Kh", or "*" for every card.
+    pub line: Vec<String>,
+    /// The hands locked, as a range without weights. Without it, every hand
+    /// in the range of the player who acts there.
+    #[serde(default)]
+    pub hands: Option<String>,
+    /// How often the locked hands take each action, keyed by a step such as
+    /// "check" or "bet:6.6". Actions left out get zero.
+    pub strategy: BTreeMap<String, f32>,
+}
+
+impl Lock {
+    fn validate(&self) -> Result<(), String> {
+        if self.line.len() > MAX_LOCK_STEPS {
+            return Err(format!("its line takes at most {MAX_LOCK_STEPS} steps"));
+        }
+        if self.strategy.len() > 2 * MAX_SIZES + 4 {
+            return Err("strategy names more actions than a decision can offer".into());
+        }
+        if self.strategy.values().any(|f| !(f.is_finite() && *f >= 0.0)) {
+            return Err("strategy frequencies must be zero or more".into());
+        }
+        let total: f32 = self.strategy.values().sum();
+        if (total - 1.0).abs() > 1e-3 {
+            return Err(format!("strategy frequencies add up to {total}, not 1"));
+        }
         Ok(())
     }
 }
@@ -235,6 +280,10 @@ pub struct Spot {
     /// both players.
     #[serde(default)]
     pub root_values: bool,
+    /// Decisions where one player's play is fixed for some hands. The solve
+    /// finds the best play around them.
+    #[serde(default)]
+    pub locks: Vec<Lock>,
 }
 
 #[cfg(test)]

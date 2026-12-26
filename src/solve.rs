@@ -14,6 +14,7 @@ pub use report::{report, root_values, ComboReport, NodeReport, RootValue, Soluti
 use crate::cards::Card;
 use crate::cells::Cells;
 use crate::eval::evaluate;
+use crate::lock::{Locked, Spec};
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
 use crate::tree::{river_slot, Builder, Deal, Node, Street, NO_CARD, SLOTS};
@@ -152,6 +153,10 @@ pub struct Game {
     next: Vec<Vec<Deal>>,
     /// For each player and card, whether each combo holds the card.
     holding: [Vec<Vec<bool>>; 2],
+    /// The spot's locks as read.
+    specs: Vec<Spec>,
+    /// The locked play at each locked decision of the tree.
+    locks: Vec<Locked>,
 }
 
 /// The (combo, card) pairs of `combos`, a card's combos in order but the
@@ -211,7 +216,19 @@ impl Game {
                 .map(|card| combos[p].iter().map(|c| c.holds(card)).collect())
                 .collect()
         });
-        let suits = suit_swaps(board, &combos, spot.isomorphism);
+        let specs = crate::lock::parse(spot, board)?;
+        let mut suits = suit_swaps(board, &combos, spot.isomorphism);
+        if !specs.is_empty() {
+            let kept: Vec<bool> = suits
+                .pairs
+                .iter()
+                .map(|&(x, y)| crate::lock::keeps(&specs, x, y))
+                .collect();
+            let mut pairs = kept.iter();
+            suits.pairs.retain(|_| *pairs.next().expect("a flag per swap"));
+            let mut swaps = kept.iter();
+            suits.swaps.retain(|_| *swaps.next().expect("a flag per swap"));
+        }
         // each slot that needs a table, with its board
         let mut boards: Vec<(usize, Vec<Card>)> = vec![(NO_CARD, board.to_vec())];
         let mut next = vec![Vec::new(); NO_CARD + 1];
@@ -249,6 +266,8 @@ impl Game {
             holding,
             swaps: suits.swaps,
             next,
+            specs,
+            locks: Vec::new(),
             tables: (0..SLOTS).map(|_| None).collect(),
         };
         let built: Vec<(usize, Table)> = boards
@@ -362,6 +381,12 @@ impl Game {
             sweep,
             blocked,
         }
+    }
+
+    /// The locked play at a decision whose lock id is `id`.
+    #[inline(always)]
+    fn lock(&self, id: u32) -> Option<&Locked> {
+        self.locks.get((id as usize).wrapping_sub(1))
     }
 
     fn weights(&self, p: usize) -> Vec<f32> {
@@ -554,9 +579,14 @@ fn read_cells<R>(cells: &Cells, f: impl FnOnce(&[f32]) -> R) -> R {
     }
 }
 
-/// The average strategy from the strategy sums.
-fn average(sum: &Cells, actions: usize, combos: usize) -> Vec<f32> {
-    read_cells(sum, |sum| average_of(sum, actions, combos))
+/// The average strategy from the strategy sums, with locked combos on their
+/// locked play.
+fn average(sum: &Cells, actions: usize, combos: usize, lock: Option<&Locked>) -> Vec<f32> {
+    let mut s = read_cells(sum, |sum| average_of(sum, actions, combos));
+    if let Some(lock) = lock {
+        lock.apply(&mut s);
+    }
+    s
 }
 
 fn average_of(sum: &[f32], actions: usize, combos: usize) -> Vec<f32> {
@@ -664,18 +694,23 @@ fn train(
         }
         Node::Decision {
             player,
+            lock,
             children,
             regret,
             sum,
             ..
         } => {
-            let p = *player;
+            let p = *player as usize;
+            let lock = g.lock(*lock);
             let a = children.len();
             let m = g.combos[p].len();
             if p == t {
                 let s = with_cells(regret, |regret| {
                     let mut s = take(a * m);
                     regret_match(regret, a, m, &mut s);
+                    if let Some(lock) = lock {
+                        lock.apply(&mut s);
+                    }
                     let mut cf = take(a * m);
                     let mut reach = take(m);
                     if live {
@@ -720,6 +755,9 @@ fn train(
                 if live {
                     let mut s = take(a * m);
                     read_cells(regret, |regret| regret_match(regret, a, m, &mut s));
+                    if let Some(lock) = lock {
+                        lock.apply(&mut s);
+                    }
                     let mut r = take(m);
                     for (k, child) in children.iter_mut().enumerate() {
                         let child_live = scale_into(ro, &s, k, &mut r);
@@ -810,17 +848,28 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
         }
         Node::Decision {
             player,
+            lock,
             children,
             sum,
             ..
         } => {
-            let p = *player;
+            let p = *player as usize;
+            let lock = g.lock(*lock);
             let a = children.len();
             let m = g.combos[p].len();
-            // the best response needs no strategy at its own decisions
-            let mut s = take(if p == t && mode == Mode::Best { 0 } else { a * m });
+            // a best response keeps the player's own locks, and otherwise
+            // needs no strategy at its own decisions
+            let fixed = lock.filter(|_| p == t && mode == Mode::Best);
+            let mut s = take(if p == t && mode == Mode::Best && fixed.is_none() {
+                0
+            } else {
+                a * m
+            });
             if !s.is_empty() {
                 read_cells(sum, |sum| average_into(sum, a, m, &mut s));
+                if let Some(lock) = lock {
+                    lock.apply(&mut s);
+                }
             }
             let n = out.len();
             let mut sub = take(n);
@@ -832,6 +881,8 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                 });
                 let mut ends = take(a * n);
                 g.terminals(children, t, ro, &mut ends);
+                let mut locked = take(if fixed.is_some() { n } else { 0 });
+                locked.fill(0.0);
                 for (k, child) in children.iter().enumerate() {
                     let sub = if child.is_terminal() {
                         &ends[k * n..(k + 1) * n]
@@ -849,6 +900,16 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                             for ((o, x), y) in out.iter_mut().zip(&s[k * m..(k + 1) * m]).zip(sub) {
                                 *o += x * y;
                             }
+                        }
+                    }
+                    for (h, x) in locked.iter_mut().enumerate() {
+                        *x += s[k * m + h] * sub[h];
+                    }
+                }
+                if let Some(fixed) = fixed {
+                    for (h, &x) in locked.iter().enumerate() {
+                        if fixed.holds(h) {
+                            out[h] = x;
                         }
                     }
                 }
@@ -955,9 +1016,11 @@ const FLOP_NANOS_PER_UNIT: f64 = 2.0;
 pub fn estimate(spot: &Spot) -> Result<Estimate, String> {
     let (game, street) = prepare(spot)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
-    let mut counter = Builder::counter(spot, street, sizes, &game.next);
+    let ranges = [&game.combos[0][..], &game.combos[1][..]];
+    let mut counter = Builder::counter(spot, street, sizes, &game.next).with_locks(&game.specs, ranges);
     counter.table_bytes = game.table_bytes();
     counter.build();
+    counter.locked()?;
     let mb = |bytes: usize| bytes as f64 / (1 << 20) as f64;
     let units = (counter.cells + counter.terminal_combos) as f64;
     Ok(Estimate {
@@ -979,9 +1042,10 @@ pub fn estimate(spot: &Spot) -> Result<Estimate, String> {
 /// the requested lines.
 pub fn solve(spot: &Spot) -> Result<Solution, String> {
     let started = Instant::now();
-    let (game, street) = prepare(spot)?;
+    let (mut game, street) = prepare(spot)?;
     let sizes = [game.combos[0].len(), game.combos[1].len()];
-    let mut builder = Builder::new(spot, street, sizes, &game.next);
+    let ranges = [&game.combos[0][..], &game.combos[1][..]];
+    let mut builder = Builder::new(spot, street, sizes, &game.next).with_locks(&game.specs, ranges);
     builder.table_bytes = game.table_bytes();
     let mut root = builder.build();
     if builder.over_budget {
@@ -990,6 +1054,8 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
             spot.max_memory_mb
         ));
     }
+    let tree_nodes = builder.nodes;
+    game.locks = builder.locked()?;
     let roots = [game.weights(0), game.weights(1)];
     let (mut iterations, mut expl) = (0, f64::INFINITY);
     let mut stopped = Stop::Iterations;
@@ -1041,7 +1107,7 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         iterations,
         exploitability_pct: expl,
         seconds: started.elapsed().as_secs_f64(),
-        tree_nodes: builder.nodes,
+        tree_nodes,
         stopped,
         nodes,
     })

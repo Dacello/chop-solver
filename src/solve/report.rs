@@ -116,14 +116,16 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
         match node {
             Node::Decision {
                 player,
+                lock,
                 actions,
                 children,
                 sum,
                 ..
             } => {
+                let p = *player as usize;
                 let k = pick(actions, step)?;
-                let s = average(sum, actions.len(), g.combos[*player].len());
-                reach[*player] = scaled(&reach[*player], &s, k);
+                let s = average(sum, actions.len(), g.combos[p].len(), g.lock(*lock));
+                reach[p] = scaled(&reach[p], &s, k);
                 node = &children[k];
             }
             _ => return Err(format!("line {line:?} leaves the street before {step:?}")),
@@ -131,6 +133,7 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
     }
     let Node::Decision {
         player,
+        lock,
         actions,
         children,
         sum,
@@ -139,10 +142,10 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
     else {
         return Err(format!("line {line:?} doesn't end at a decision"));
     };
-    let p = *player;
+    let p = *player as usize;
     let o = 1 - p;
     let m = g.combos[p].len();
-    let s = average(sum, actions.len(), m);
+    let s = average(sum, actions.len(), m, g.lock(*lock));
     let (total, pc) = g.card_sums(o, &reach[o]);
     // f32 card removal leaves residue when hero blocks every combo that gets
     // here, so "nobody reaches" is judged against the reach that does

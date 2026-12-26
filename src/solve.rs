@@ -4,15 +4,24 @@
 //! Values are chips from the start of the spot: winning counts the starting
 //! pot plus the opponent's chips put in since, losing counts your own.
 
-use crate::cards::{card_name, Card};
+mod buf;
+mod report;
+mod suits;
+
+pub(crate) use report::pick;
+pub use report::{report, root_values, ComboReport, NodeReport, RootValue, Solution, Stop};
+
+use crate::cards::Card;
 use crate::cells::Cells;
 use crate::eval::evaluate;
 use crate::range::{parse_range, Combo};
 use crate::spot::Spot;
-use crate::tree::{river_slot, Action, Builder, Deal, Kind, Node, Street, NO_CARD, SLOTS};
+use crate::tree::{river_slot, Builder, Deal, Node, Street, NO_CARD, SLOTS};
+use buf::{take, Buf};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
+use suits::{deals, plays_as, suit_swaps};
 
 /// Opponent reach in total and per card.
 type Sums = (f32, [f32; 52]);
@@ -143,28 +152,6 @@ pub struct Game {
     next: Vec<Vec<Deal>>,
 }
 
-/// `card` with suits `x` and `y` swapped.
-fn swap_suits(card: Card, x: u8, y: u8) -> Card {
-    match card & 3 {
-        s if s == x => card - x + y,
-        s if s == y => card - y + x,
-        _ => card,
-    }
-}
-
-/// Where a swap of suits `x` and `y` sends each combo, if it leaves the
-/// range as it is.
-fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
-    let to = |c: &Combo| {
-        let [a, b] = c.cards.map(|card| swap_suits(card, x, y));
-        combos
-            .iter()
-            .position(|o| o.holds(a) && o.holds(b) && o.weight == c.weight)
-            .map(|i| i as u16)
-    };
-    combos.iter().map(to).collect()
-}
-
 /// The (combo, card) pairs of `combos`, a card's combos in order but the
 /// cards interleaved, so sums per card don't wait on one another.
 fn interleave(combos: &[Combo]) -> Vec<[Held; 2]> {
@@ -186,74 +173,6 @@ fn interleave(combos: &[Combo]) -> Vec<[Held; 2]> {
         }
     }
     out.as_chunks::<2>().0.to_vec()
-}
-
-/// The suit swaps that leave the spot's board and both ranges as they are.
-struct SuitSwaps {
-    /// Each swap's two suits, lower first.
-    pairs: Vec<(u8, u8)>,
-    /// For each swap and player, the combo each of its combos becomes.
-    swaps: Vec<[Vec<u16>; 2]>,
-}
-
-fn keeps_board(board: &[Card], x: u8, y: u8) -> bool {
-    board.iter().all(|&b| board.contains(&swap_suits(b, x, y)))
-}
-
-fn suit_swaps(board: &[Card], combos: &[Vec<Combo>; 2], enabled: bool) -> SuitSwaps {
-    let mut out = SuitSwaps {
-        pairs: Vec::new(),
-        swaps: Vec::new(),
-    };
-    if !enabled {
-        return out;
-    }
-    for y in 1..4u8 {
-        for x in 0..y {
-            if !keeps_board(board, x, y) {
-                continue;
-            }
-            if let (Some(oop), Some(ip)) = (swapped(&combos[0], x, y), swapped(&combos[1], x, y)) {
-                out.pairs.push((x, y));
-                out.swaps.push([oop, ip]);
-            }
-        }
-    }
-    out
-}
-
-/// For each suit, the lowest suit it can swap with on `board` and that
-/// swap's index.
-fn plays_as(board: &[Card], swaps: &SuitSwaps) -> [(u8, usize); 4] {
-    let mut out = [(0, 0), (1, 0), (2, 0), (3, 0)];
-    for y in 1..4u8 {
-        for x in 0..y {
-            let found = swaps.pairs.iter().position(|&p| p == (x, y));
-            if let Some(i) = found.filter(|_| keeps_board(board, x, y)) {
-                out[y as usize] = (x, i);
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// The cards dealt to `board`: one per card that plays alike under the
-/// suit swaps, carrying the cards it stands for.
-fn deals(board: &[Card], plays_as: &[(u8, usize); 4]) -> Vec<Deal> {
-    let mut deals: Vec<Deal> = Vec::new();
-    for card in (0..52).filter(|c| !board.contains(c)) {
-        let (suit, swap) = plays_as[card as usize & 3];
-        let shown = card - (card & 3) + suit;
-        match deals.iter_mut().find(|d| shown != card && d.card == shown) {
-            Some(deal) => deal.mirrors.push((card, swap)),
-            None => deals.push(Deal {
-                card,
-                mirrors: Vec::new(),
-            }),
-        }
-    }
-    deals
 }
 
 fn with(board: &[Card], card: Card) -> Vec<Card> {
@@ -596,57 +515,6 @@ fn regret_match(regret: &[f32], actions: usize, combos: usize, s: &mut [f32]) {
         for ((o, r), &t) in out.iter_mut().zip(row).zip(total.iter()) {
             *o = if t > 0.0 { r.max(0.0) / t } else { uniform };
         }
-    }
-}
-
-thread_local! {
-    /// Spare buffers, so training doesn't allocate at every node.
-    static POOL: std::cell::RefCell<Vec<Vec<f32>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Buffers a thread keeps; more are dropped. Rayon hands buffers between
-/// threads, so an uncapped pool grows on whichever thread collects them.
-const POOL_CAP: usize = 16;
-
-/// A scratch buffer from the pool of the thread that asked. It goes to the
-/// pool of the thread that drops it.
-struct Buf {
-    all: Vec<f32>,
-    len: usize,
-}
-
-/// A buffer of length `n` holding whatever its last user left in it.
-fn take(n: usize) -> Buf {
-    let mut all = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
-    if all.len() < n {
-        all.resize(n, 0.0);
-    }
-    Buf { all, len: n }
-}
-
-impl std::ops::Deref for Buf {
-    type Target = [f32];
-
-    fn deref(&self) -> &[f32] {
-        &self.all[..self.len]
-    }
-}
-
-impl std::ops::DerefMut for Buf {
-    fn deref_mut(&mut self) -> &mut [f32] {
-        &mut self.all[..self.len]
-    }
-}
-
-impl Drop for Buf {
-    fn drop(&mut self) {
-        let all = std::mem::take(&mut self.all);
-        POOL.with(|p| {
-            let mut pool = p.borrow_mut();
-            if pool.len() < POOL_CAP {
-                pool.push(all);
-            }
-        });
     }
 }
 
@@ -1002,39 +870,6 @@ pub fn exploitability(g: &Game, root: &Node) -> f64 {
     (best - g.pot as f64) / 2.0 / g.pot as f64 * 100.0
 }
 
-#[derive(Debug, Serialize)]
-pub struct ComboReport {
-    pub cards: String,
-    pub weight: f32,
-    /// How often the player's own strategy brings this combo here.
-    pub reach: f32,
-    /// Average strategy, in the order of the node's actions.
-    pub strategy: Vec<f32>,
-    /// EV of each action in chips from the start of the spot, with both
-    /// players on their average strategies afterwards. None when no opponent
-    /// combo reaches the node.
-    pub ev: Vec<Option<f32>>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct NodeReport {
-    pub line: Vec<String>,
-    pub player: usize,
-    pub actions: Vec<Action>,
-    /// Share of the opponent's range weight that reaches the node.
-    pub opponent_reach: f32,
-    pub combos: Vec<ComboReport>,
-}
-
-/// Why a solve stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stop {
-    Target,
-    Iterations,
-    Deadline,
-}
-
 /// Iterations until the next exploitability check. A check costs about one
 /// iteration, so after two checks it fits exploitability falling as `t^-k`
 /// and waits for half the iterations that fit says are left, from 10 to 100.
@@ -1046,143 +881,6 @@ fn check_gap(last: Option<(u32, f64)>, it: u32, expl: f64, target: f64) -> u32 {
     let k = (was / expl).ln() / (it as f64 / before as f64).ln();
     let needed = it as f64 * (expl / target).powf(1.0 / k) - it as f64;
     ((needed / 2.0).max(0.0) as u32).clamp(10, 100)
-}
-
-#[derive(Debug, Serialize)]
-pub struct Solution {
-    pub stopped: Stop,
-    pub iterations: u32,
-    pub exploitability_pct: f64,
-    pub seconds: f64,
-    pub tree_nodes: usize,
-    pub nodes: Vec<NodeReport>,
-    /// Each player's combos with their values at the start of the spot, the
-    /// out-of-position player first. Present when the spot asks for
-    /// `root_values`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub root_values: Option<[Vec<RootValue>; 2]>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RootValue {
-    pub cards: String,
-    pub weight: f32,
-    /// The combo's EV in chips from the start of the spot, with both players
-    /// on their average strategies. None when the opponent's range holds no
-    /// hand the combo can be dealt against.
-    pub ev: Option<f32>,
-}
-
-/// Player `t`'s combos with their values at the root.
-pub fn root_values(g: &Game, root: &Node, t: usize) -> Vec<RootValue> {
-    let wo = g.weights(1 - t);
-    let mut values = vec![0.0; g.combos[t].len()];
-    value(g, root, Mode::Average, t, &wo, &mut values);
-    let (total, pc) = g.card_sums(1 - t, &wo);
-    let none = 1e-6 * total.max(f32::MIN_POSITIVE);
-    g.combos[t]
-        .iter()
-        .enumerate()
-        .map(|(h, c)| {
-            let compat = g.compatible(t, h, &wo, total, &pc);
-            RootValue {
-                cards: format!("{}{}", card_name(c.cards[0]), card_name(c.cards[1])),
-                weight: c.weight,
-                ev: (compat > none).then(|| values[h] / compat),
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn pick(actions: &[Action], token: &str) -> Result<usize, String> {
-    let token = token.trim().to_ascii_lowercase();
-    let kind = |k: Kind| actions.iter().position(|a| a.kind == k);
-    let found = match token.split_once(':') {
-        Some((word, amount)) if word == "bet" || word == "raise" => {
-            let x: f32 = amount.parse().map_err(|_| format!("bad amount in {token:?}"))?;
-            actions
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| matches!(a.kind, Kind::Bet | Kind::Raise | Kind::AllIn))
-                .min_by(|a, b| (a.1.amount - x).abs().total_cmp(&(b.1.amount - x).abs()))
-                .map(|(i, _)| i)
-        }
-        _ => match token.as_str() {
-            "check" => kind(Kind::Check),
-            "call" => kind(Kind::Call),
-            "fold" => kind(Kind::Fold),
-            "allin" | "all-in" | "all_in" => kind(Kind::AllIn),
-            _ => return Err(format!("unknown step {token:?}")),
-        },
-    };
-    found.ok_or_else(|| format!("{token:?} isn't offered here"))
-}
-
-pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, String> {
-    let mut reach = [g.weights(0), g.weights(1)];
-    let mut node = root;
-    for step in line {
-        match node {
-            Node::Decision {
-                player,
-                actions,
-                children,
-                sum,
-                ..
-            } => {
-                let k = pick(actions, step)?;
-                let s = average(sum, actions.len(), g.combos[*player].len());
-                reach[*player] = scaled(&reach[*player], &s, k);
-                node = &children[k];
-            }
-            _ => return Err(format!("line {line:?} leaves the street before {step:?}")),
-        }
-    }
-    let Node::Decision {
-        player,
-        actions,
-        children,
-        sum,
-        ..
-    } = node
-    else {
-        return Err(format!("line {line:?} doesn't end at a decision"));
-    };
-    let p = *player;
-    let o = 1 - p;
-    let m = g.combos[p].len();
-    let s = average(sum, actions.len(), m);
-    let (total, pc) = g.card_sums(o, &reach[o]);
-    // f32 card removal leaves residue when hero blocks every combo that gets
-    // here, so "nobody reaches" is judged against the reach that does
-    let none = 1e-6 * total.max(f32::MIN_POSITIVE);
-    let mut values = vec![vec![0.0f32; m]; actions.len()];
-    for (k, child) in children.iter().enumerate() {
-        value(g, child, Mode::Average, p, &reach[o], &mut values[k]);
-    }
-    let combos = (0..m)
-        .map(|h| {
-            let c = g.combos[p][h];
-            let compat = g.compatible(p, h, &reach[o], total, &pc);
-            ComboReport {
-                cards: format!("{}{}", card_name(c.cards[0]), card_name(c.cards[1])),
-                weight: c.weight,
-                reach: reach[p][h],
-                strategy: (0..actions.len()).map(|k| s[k * m + h]).collect(),
-                ev: (0..actions.len())
-                    .map(|k| (compat > none).then(|| values[k][h] / compat))
-                    .collect(),
-            }
-        })
-        .collect();
-    let all: f32 = g.weights(o).iter().sum();
-    Ok(NodeReport {
-        line: line.to_vec(),
-        player: p,
-        actions: actions.clone(),
-        opponent_reach: reach[o].iter().sum::<f32>() / all,
-        combos,
-    })
 }
 
 /// Checks the spot and sets up its game.

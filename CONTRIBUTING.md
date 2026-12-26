@@ -27,11 +27,18 @@ RAYON_NUM_THREADS=2 cargo test --release -- --include-ignored
 ```
 
 Run tests in release mode; the solver tests are too slow in debug builds.
-The ignored tests solve the 60 spots in `bench/` and check every top action
-against GTOpen, so run them for any change to the solver itself.
+The default run solves the 40 river spots in `bench/spots/` and checks each
+top action against GTOpen. The ignored tests do the same for the 20 turn
+spots and run the three-player checks on `bench/three/`; they take a few
+minutes, so run them for any change to the solver itself.
 
 - Changes that move results (strategies, EVs or exploitability) need to say
-  so in the pull request, with the bench results before and after.
+  so in the pull request, with the bench results before and after. Keep
+  them apart from changes that don't.
+- A change meant to leave results alone should show it: solve the spots in
+  `bench/spots/` with the old and the new binary and compare the output,
+  `seconds` aside. Unless `max_seconds` stops it, a heads-up solve gives
+  the same result on every run and any number of threads.
 - Performance changes should give timings before and after on the same
   machine and thread count.
 - Keep `README.md` and `CHANGELOG.md` up to date with any change to the input

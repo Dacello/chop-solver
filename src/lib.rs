@@ -1,4 +1,5 @@
-//! A heads-up no-limit hold'em solver for flop, turn and river spots.
+//! A no-limit hold'em solver: heads-up flop, turn and river spots, the
+//! heads-up preflop game, and turn and river spots with three players.
 //!
 //! Give it a [`spot::Spot`] and [`solve::solve`] returns the strategies, EVs
 //! and reach for the decisions asked for, with the solve's exploitability.
@@ -6,7 +7,8 @@
 //! and the other shoves or folds, [`preflop::deep::solve_deep`] the one where
 //! the other may also call or 3-bet, with the values of the flops that
 //! follow given, and [`equity::equities`] has the all-in equity of every pair
-//! of hands.
+//! of hands. [`three::solve::solve_three`] solves a turn or river spot with
+//! three players and reports what each could gain by changing their own play.
 //!
 //! ```
 //! use chop_solver::{solve::solve, spot::Spot};

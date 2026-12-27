@@ -1,6 +1,6 @@
 [package]
 name = "chop-solver"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 description = "DCFR solver for no-limit hold'em: heads-up flop, turn, river and preflop spots, and three-player turns and rivers"
 license = "MIT OR Apache-2.0"

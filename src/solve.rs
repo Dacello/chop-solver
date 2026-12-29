@@ -16,7 +16,7 @@ use crate::cards::Card;
 use crate::cells::Cells;
 use crate::eval::evaluate;
 use crate::lock::{Locked, Spec};
-use crate::range::{parse_range, Combo};
+use crate::range::{parse_combos, parse_range, Combo};
 use crate::spot::Spot;
 use crate::tree::{river_slot, Builder, Deal, Node, Street, NO_CARD, SLOTS};
 use buf::{take, Buf};
@@ -195,7 +195,7 @@ fn with(board: &[Card], card: Card) -> Vec<Card> {
 /// zero.
 fn extra_hands(spot: &Spot, board: &[Card], combos: &[Vec<Combo>; 2]) -> Result<[Vec<Combo>; 2], String> {
     let hands = |text: &Option<String>, range: &[Combo]| -> Result<Vec<Combo>, String> {
-        let mut hands = parse_range(text.as_deref().unwrap_or(""), board)?;
+        let mut hands = parse_combos(text.as_deref().unwrap_or(""), board)?;
         hands.retain(|h| !range.iter().any(|c| c.cards == h.cards));
         hands.iter_mut().for_each(|h| h.weight = 0.0);
         Ok(hands)
@@ -1159,11 +1159,35 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
 mod tests {
     use super::*;
 
-    /// Extra hands with the same cards as the range are worth what a best
-    /// response makes of the range, over an untrained tree with shared cards.
+    /// Gives every decision a strategy, a different one for each hand.
+    fn fill_sums(node: &mut Node, seed: &mut u32) {
+        match node {
+            Node::Decision { children, sum, .. } => {
+                let Cells::Full(sum) = sum else {
+                    panic!("32-bit cells")
+                };
+                for x in sum.iter_mut() {
+                    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *x = (*seed >> 20) as f32;
+                }
+                children.iter_mut().for_each(|c| fill_sums(c, seed));
+            }
+            Node::Chance { children, .. } => children.iter_mut().for_each(|c| fill_sums(c, seed)),
+            _ => {}
+        }
+    }
+
+    /// Extra hands with the same cards as hands in the range are worth what
+    /// a best response makes of those, on boards with and without shared
+    /// cards.
     #[test]
     fn extra_hands_are_worth_their_best_response() {
-        for (board, flop) in [("Qs 9s 4h 2h", ""), ("Qs 7s 4s", r#""flop": {"bet": [50]},"#)] {
+        let flop = r#""flop": {"bet": [50]},"#;
+        for (board, flop, swaps) in [
+            ("Qs 9s 4h 2h", "", 1),
+            ("Qs 7s 4s", flop, 3),
+            ("Qs 7h 4d", flop, 0),
+        ] {
             let spot: Spot = serde_json::from_str(&format!(
                 r#"{{"board": "{board}", "oop_range": "AA,KQs,99:0.5", "ip_range": "AA,QJs,KQs:0.3",
                     "pot": 10, "stack": 30, {flop} "turn": {{"bet": [50]}}, "river": {{"bet": [50]}},
@@ -1171,21 +1195,21 @@ mod tests {
             ))
             .unwrap();
             let (mut game, street) = prepare(&spot).unwrap();
-            assert!(!game.suits.pairs.is_empty());
-            game.extra = game.combos.clone().map(|hands| {
-                let unweighted = |c: Combo| Combo { weight: 0.0, ..c };
-                hands.into_iter().map(unweighted).collect()
-            });
-            let sizes = [game.combos[0].len(), game.combos[1].len()];
-            let root = Builder::new(&spot, street, sizes, &game.next).build();
+            assert_eq!(game.suits.pairs.len(), swaps, "{board}");
             let cards = crate::cards::parse_board(board).unwrap();
+            // more hands than the range, so the same hand has another index
+            let extra = parse_combos("AA:0,KK:0,KQs:0,QJs:0,JJ:0,99:0,A5s:0", &cards).unwrap();
+            game.extra = [extra.clone(), extra];
+            let sizes = [game.combos[0].len(), game.combos[1].len()];
+            let mut root = Builder::new(&spot, street, sizes, &game.next).build();
+            fill_sums(&mut root, &mut 427);
             for t in 0..2 {
                 let own = root_values_as(&game, &root, t, Mode::Best);
                 let extra = root_values_as(&game.with_extra(&cards, t), &root, t, Mode::Best);
-                assert_eq!(own.len(), extra.len());
-                for (a, b) in own.iter().zip(&extra) {
-                    assert_eq!((&a.cards, a.ev), (&b.cards, b.ev));
-                    assert_eq!(b.weight, 0.0);
+                assert!(extra.len() > own.len());
+                for a in &own {
+                    let b = extra.iter().find(|b| b.cards == a.cards).unwrap();
+                    assert_eq!((a.ev, b.weight), (b.ev, 0.0), "{board}: {}", a.cards);
                 }
             }
         }

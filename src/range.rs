@@ -129,6 +129,13 @@ fn token_combos(token: &str) -> Result<Vec<[Card; 2]>, String> {
 /// Parses a range and drops combos that hold a dead card. When two tokens name
 /// the same combo, the later one's weight wins. Zero-weight combos are left out.
 pub fn parse_range(text: &str, dead: &[Card]) -> Result<Vec<Combo>, String> {
+    let mut combos = parse_combos(text, dead)?;
+    combos.retain(|c| c.weight > 0.0);
+    Ok(combos)
+}
+
+/// `parse_range` with the zero-weight combos kept.
+pub(crate) fn parse_combos(text: &str, dead: &[Card]) -> Result<Vec<Combo>, String> {
     let mut weights: BTreeMap<(Card, Card), f32> = BTreeMap::new();
     for raw in text.split(',') {
         let item = raw.trim();
@@ -151,7 +158,7 @@ pub fn parse_range(text: &str, dead: &[Card]) -> Result<Vec<Combo>, String> {
     }
     Ok(weights
         .into_iter()
-        .filter(|&((a, b), w)| w > 0.0 && !dead.contains(&a) && !dead.contains(&b))
+        .filter(|&((a, b), _)| !dead.contains(&a) && !dead.contains(&b))
         .map(|((a, b), weight)| Combo {
             cards: [b, a],
             weight,

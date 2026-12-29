@@ -222,8 +222,9 @@ impl Lock {
     }
 }
 
-/// Hands outside each player's range to give a value. They are never dealt,
-/// so they change nothing in the solve. Weights are ignored.
+/// Hands outside each player's range to give a value. They are never dealt.
+/// Weights are ignored. A hand without its other suits can stop suits from
+/// being shared, which makes the tree larger.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ValueHands {

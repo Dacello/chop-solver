@@ -385,7 +385,9 @@ average strategy, so it can come out a little higher than an average
 strategy would make, most of all on lines the ranges rarely take. Weights
 are ignored, and combos the board or the range already holds are left out.
 Name whole hands such as `76s` rather than single combos: a combo without
-its other suits can stop suits from being shared and make the tree larger.
+its other suits can stop suits from being shared, which makes the tree
+larger and moves the results in their last digits. The tables these hands
+need count toward `max_memory_mb`.
 
 ## Preflop shove or fold
 
@@ -504,7 +506,8 @@ A leaf has `opener` and `responder`, each a list of `{"hand", "ev"}`:
   value. A later entry wins over an earlier one, so list classes first and
   single combos after them. `cards` is read as `hand`, extra fields are
   ignored and an entry whose `ev` is `null` is skipped, so the entries of a
-  flop solve's `root_values` can be passed as they are.
+  flop solve's `root_values` can be passed as they are. Those from
+  `value_hands` are best-response values, which can be a little high.
 - `missing_ev` is the value of every combo no entry names. Without it, a
   combo in the player's range with no entry is an error. Zero is a safe
   floor: a player can always check and fold the flop.

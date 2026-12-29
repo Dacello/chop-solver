@@ -48,7 +48,7 @@ fn values_hands_outside_the_range() {
 #[test]
 fn value_hands_leave_the_solve_alone() {
     let without = solved(json!({}));
-    let with = solved(json!({"value_hands": {"ip": "JJ,QhQs,9c9d:0.3,Kc5c"}}));
+    let with = solved(json!({"value_hands": {"ip": "JJ:0,QhQs,9c9d:0.3,Kc5c"}}));
     assert_eq!(with.exploitability_pct, without.exploitability_pct);
     assert_eq!(with.iterations, without.iterations);
     let nodes = |out: &Solution| serde_json::to_string(&out.nodes).unwrap();
@@ -60,6 +60,32 @@ fn value_hands_leave_the_solve_alone() {
     // in the range already and the board holds a king
     assert_eq!(text(&a[1]), text(&b[1][..1]));
     assert_eq!(b[1].len(), 1 + 6 + 1);
+}
+
+/// The same on a turn spot whose suits are shared.
+#[test]
+fn value_hands_leave_a_turn_solve_alone() {
+    let turn = |over: Value| {
+        let mut spot = json!({
+            "board": "Qs 9s 4h 2h", "oop_range": "AQ,KQs,99", "ip_range": "QJs,TT,AJs",
+            "pot": 10, "stack": 30, "turn": {"bet": [66]}, "river": {"bet": [66]},
+            "target_exploitability": 0, "max_iterations": 20, "root_values": true, "lines": [[]]
+        });
+        for (key, value) in over.as_object().unwrap() {
+            spot[key] = value.clone();
+        }
+        solve(&serde_json::from_value(spot).unwrap()).unwrap()
+    };
+    let without = turn(json!({}));
+    let with = turn(json!({"value_hands": {"oop": "76s,AA", "ip": "KK,54s"}}));
+    assert_eq!(with.tree_nodes, without.tree_nodes);
+    assert_eq!(with.exploitability_pct, without.exploitability_pct);
+    let text = |values: &[RootValue]| serde_json::to_string(values).unwrap();
+    let (a, b) = (without.root_values.unwrap(), with.root_values.unwrap());
+    for (a, b) in a.iter().zip(&b) {
+        assert_eq!(text(a), text(&b[..a.len()]));
+        assert!(b[a.len()..].iter().all(|v| v.ev.is_some()));
+    }
 }
 
 #[test]

@@ -23,9 +23,10 @@ jobs:
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo test --release -- --include-ignored
       # the oldest Rust that Cargo.toml promises
       - run: |
           version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$version" --profile minimal
           cargo "+$version" check --locked
+      # every test runs, so one failure shows all the results that moved
+      - run: cargo test --release --no-fail-fast -- --include-ignored

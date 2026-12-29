@@ -1,6 +1,6 @@
 //! Records of solve results in `bench/results/`, one line a solve: its name,
-//! iterations, exploitability and a hash of everything else it reported. A
-//! test fails when a solve no longer matches its line.
+//! iterations, exploitability and a hash of the strategies, EVs and reach it
+//! reported. A test fails when a solve no longer matches its line.
 //! `CHOP_SOLVER_RECORD=1` writes the lines instead of checking them.
 #![allow(dead_code)]
 
@@ -146,7 +146,9 @@ impl Record {
         if std::env::var_os("CHOP_SOLVER_RECORD").is_some() {
             return std::fs::write(&file, text).unwrap();
         }
-        let stored = std::fs::read_to_string(&file).unwrap_or_default();
+        let Ok(stored) = std::fs::read_to_string(&file) else {
+            panic!("no record at {file}. The results are:\n{text}");
+        };
         if stored == text {
             return;
         }

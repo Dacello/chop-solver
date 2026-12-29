@@ -62,6 +62,33 @@ fn value_hands_leave_the_solve_alone() {
     assert_eq!(b[1].len(), 1 + 6 + 1);
 }
 
+/// The same in 16-bit storage, from a decision part-way through the street.
+#[test]
+fn values_hands_after_a_line_in_16_bits() {
+    let facing_a_bet = |over: Value| {
+        let mut spot = json!({"after": ["bet:10"], "storage": "i16", "lines": [[]]});
+        for (key, value) in over.as_object().unwrap() {
+            spot[key] = value.clone();
+        }
+        solved(spot)
+    };
+    let without = facing_a_bet(json!({}));
+    let with = facing_a_bet(json!({"value_hands": {"ip": "JhJs,KhKs"}}));
+    let nodes = |out: &Solution| serde_json::to_string(&out.nodes).unwrap();
+    assert_eq!(nodes(&with), nodes(&without));
+    assert_eq!(with.exploitability_pct, without.exploitability_pct);
+    let ip = &with.root_values.as_ref().unwrap()[1];
+    let ev = |cards: &str| find(ip, cards).ev.unwrap();
+    assert!(
+        (ev("JsJh") - ev("QsQh")).abs() < 0.1,
+        "{} {}",
+        ev("JsJh"),
+        ev("QsQh")
+    );
+    // kings only ever meet the air, so calling wins the pot and the bet
+    assert!((ev("KsKh") - 20.0).abs() < 0.1, "{}", ev("KsKh"));
+}
+
 /// The same on a turn spot whose suits are shared.
 #[test]
 fn value_hands_leave_a_turn_solve_alone() {

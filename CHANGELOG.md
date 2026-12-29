@@ -4,7 +4,8 @@
 
 - `value_hands` reports values in `root_values` for hands outside the ranges
   without dealing them. Whole hands such as `76s` add nothing to the tree.
-  `estimate` counts the tables they need.
+  `estimate` counts the tables they need. A value can be much too high when
+  the hand's best line is one the range rarely takes.
 - `Spot` has a new `value_hands` field, so Rust code that builds one needs a
   change. JSON inputs don't.
 - Results for existing inputs are unchanged.

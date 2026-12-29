@@ -223,6 +223,8 @@ impl Lock {
 }
 
 /// Hands outside each player's range to give a value. They are never dealt.
+/// The value is a best response, which can be much too high for a hand whose
+/// best line the range rarely takes.
 /// Weights are ignored. A hand without its other suits can stop suits from
 /// being shared, which makes the tree larger.
 #[derive(Debug, Clone, Default, Deserialize)]

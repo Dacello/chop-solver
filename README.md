@@ -678,6 +678,10 @@ hands at a time. `tests/preflop_deep.rs` does both for the game with calls
 and 3-bets, with made-up leaf values, and checks that it agrees with the
 shove-or-fold solve when the call and the 3-bet are off.
 
+`bench/results/` records the exact results of the bench solves and of one
+small spot of each kind (`tests/results.rs`), so a change that moves them
+fails a test.
+
 ## Development
 
 ```sh

@@ -1,10 +1,14 @@
 //! Solves the 20 three-player river spots in `bench/three/` and the three
 //! turn spots there with the narrowest ranges. There is no outside reference for three players, so the checks are the ones a solve
 //! can make of itself: it reaches its target, no player gains much alone,
-//! the values add up to the pot, and a second starting point agrees.
+//! the values add up to the pot, and a second starting point agrees. The
+//! solves also have to match `bench/results/`, bit for bit.
+
+mod common;
 
 use chop_solver::three::solve::{solve_three, ThreeSolution};
 use chop_solver::three::ThreeSpot;
+use common::Record;
 use serde_json::{json, Value};
 
 const BENCH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/three");
@@ -32,9 +36,11 @@ fn solved(spot: &Value, bets: &[u32], seed: Option<u64>) -> ThreeSolution {
 }
 
 /// Solves every `step`th spot.
-fn check(bets: &[u32], step: usize) {
+fn check(name: &str, bets: &[u32], step: usize) {
+    let mut record = Record::new(name);
     for (i, spot) in spots().iter().enumerate().step_by(step) {
         let out = solved(spot, bets, None);
+        record.add(&i.to_string(), &out);
         let pot = spot["pot"].as_f64().unwrap();
         assert!(out.exploitability_pct <= 0.1, "spot {i}: {:?}", out.gains_pct);
         assert!(
@@ -49,18 +55,19 @@ fn check(bets: &[u32], step: usize) {
             out.values
         );
     }
+    record.check();
 }
 
 #[test]
 #[ignore]
 fn reaches_the_target_with_one_bet_size() {
-    check(&[66], 1);
+    check("three_river_one_bet", &[66], 1);
 }
 
 #[test]
 #[ignore]
 fn reaches_the_target_with_five_bet_sizes() {
-    check(&[33, 66, 125, 150, 200], 2);
+    check("three_river_five_bets", &[33, 66, 125, 150, 200], 2);
 }
 
 /// Over the reported decisions and weighted by reach: the share of hands
@@ -129,8 +136,10 @@ fn solved_turn(spot: &Value, seed: Option<u64>) -> ThreeSolution {
 #[ignore]
 fn turns_reach_the_target_and_a_second_starting_point_agrees() {
     let spots = read("turn_spots.json");
+    let mut record = Record::new("three_turn");
     for i in TURNS {
         let (a, b) = (solved_turn(&spots[i], None), solved_turn(&spots[i], Some(427)));
+        record.add(&i.to_string(), &a);
         for out in [&a, &b] {
             assert!(out.exploitability_pct <= 0.3, "turn {i}: {:?}", out.gains_pct);
             assert!(
@@ -158,4 +167,5 @@ fn turns_reach_the_target_and_a_second_starting_point_agrees() {
             "turn {i}: {share:.3} of reach, mean gap {gap:.3}"
         );
     }
+    record.check();
 }

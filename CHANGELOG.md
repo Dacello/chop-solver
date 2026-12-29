@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `value_hands` reports values in `root_values` for hands outside the ranges
+  without dealing them, so they add nothing to the tree. `estimate` counts
+  the tables they need.
+- `Spot` has a new `value_hands` field, so Rust code that builds one needs a
+  change. JSON inputs don't.
+- Results for existing inputs are unchanged.
+
 ## 0.7.0 (2026-12-26)
 
 - Node locking: a heads-up spot takes `locks`, each fixing one player's

@@ -219,6 +219,7 @@ has behind at the start of the street.
 | `after` | no | Actions already taken on the street, see below. The tree starts at the decision they lead to. |
 | `lines` | no | Decisions to report, see below. |
 | `root_values` | no | Whether to report every combo's value at the start of the spot for both players, see Output. Default `false`. |
+| `value_hands` | no | Hands outside the ranges to value as well, as `{"oop": "...", "ip": "..."}`, see Output. Needs `root_values`, and can't be combined with `locks`. |
 | `locks` | no | Decisions where one player's play is fixed for some hands, see below. |
 
 A bet menu:
@@ -375,6 +376,16 @@ its EV at the start of the spot.
 average strategies, and `null` when the opponent's range has no hand the
 combo can be dealt against. Weighted by the hands each combo can be dealt
 against, the two players' values add up to the pot.
+
+`value_hands` adds hands that aren't in a player's range, after the range's
+own combos and with a weight of 0. They are never dealt, so the strategies,
+exploitability and other values are those of the ranges alone. Their `ev` is
+what the hand makes by playing its best response against the opponent's
+average strategy, so it can come out a little higher than an average
+strategy would make, most of all on lines the ranges rarely take. Weights
+are ignored, and combos the board or the range already holds are left out.
+Name whole hands such as `76s` rather than single combos: a combo without
+its other suits can stop suits from being shared and make the tree larger.
 
 ## Preflop shove or fold
 

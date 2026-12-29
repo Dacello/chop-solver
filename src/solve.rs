@@ -9,6 +9,7 @@ mod report;
 mod suits;
 
 pub(crate) use report::pick;
+use report::root_values_as;
 pub use report::{report, root_values, ComboReport, NodeReport, RootValue, Solution, Stop};
 
 use crate::cards::Card;
@@ -22,7 +23,7 @@ use buf::{take, Buf};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::time::Instant;
-use suits::{deals, plays_as, suit_swaps};
+use suits::{deals, plays_as, suit_swaps, swapped, SuitSwaps};
 
 /// Opponent reach in total and per card.
 type Sums = (f32, [f32; 52]);
@@ -146,9 +147,11 @@ pub struct Game {
     /// Each player's (combo, card) pairs for `card_sums`, a card's combos in
     /// order but the cards interleaved, two per entry.
     held: [Vec<[Held; 2]>; 2],
-    /// Suit swaps that leave the board and both ranges as they are: for each
-    /// player's combo, the combo it becomes.
-    swaps: Vec<[Vec<u16>; 2]>,
+    /// Suit swaps that leave the board and both ranges as they are.
+    suits: SuitSwaps,
+    /// Each player's combos outside the range that only get a value, with a
+    /// weight of zero.
+    extra: [Vec<Combo>; 2],
     /// For each board slot, the cards dealt next.
     next: Vec<Vec<Deal>>,
     /// For each player and card, whether each combo holds the card.
@@ -188,6 +191,19 @@ fn with(board: &[Card], card: Card) -> Vec<Card> {
     out
 }
 
+/// Each player's `value_hands` that aren't in its range, with a weight of
+/// zero.
+fn extra_hands(spot: &Spot, board: &[Card], combos: &[Vec<Combo>; 2]) -> Result<[Vec<Combo>; 2], String> {
+    let hands = |text: &Option<String>, range: &[Combo]| -> Result<Vec<Combo>, String> {
+        let mut hands = parse_range(text.as_deref().unwrap_or(""), board)?;
+        hands.retain(|h| !range.iter().any(|c| c.cards == h.cards));
+        hands.iter_mut().for_each(|h| h.weight = 0.0);
+        Ok(hands)
+    };
+    let asked = spot.value_hands.clone().unwrap_or_default();
+    Ok([hands(&asked.oop, &combos[0])?, hands(&asked.ip, &combos[1])?])
+}
+
 impl Game {
     pub fn new(spot: &Spot, board: &[Card]) -> Result<Game, String> {
         let combos = [
@@ -199,6 +215,30 @@ impl Game {
                 return Err(format!("{} range is empty after the board", ["oop", "ip"][p]));
             }
         }
+        let extra = extra_hands(spot, board, &combos)?;
+        let specs = crate::lock::parse(spot, board)?;
+        let mut suits = suit_swaps(board, &combos, spot.isomorphism);
+        suits.retain(|x, y| {
+            crate::lock::keeps(&specs, x, y) && extra.iter().all(|hands| swapped(hands, x, y).is_some())
+        });
+        let mut game = Game::build(spot.pot, board, combos, suits);
+        game.extra = extra;
+        game.specs = specs;
+        Ok(game)
+    }
+
+    /// The game where player `t` holds only its extra hands. It deals the
+    /// same cards as this one, so it can read this one's tree.
+    fn with_extra(&self, board: &[Card], t: usize) -> Game {
+        let mut combos = self.combos.clone();
+        combos[t] = self.extra[t].clone();
+        let pairs = self.suits.pairs.clone();
+        let to = |p: usize, (x, y)| swapped(&combos[p], x, y).expect("a swap that keeps the hands");
+        let swaps = pairs.iter().map(|&pair| [to(0, pair), to(1, pair)]).collect();
+        Game::build(self.pot, board, combos, SuitSwaps { pairs, swaps })
+    }
+
+    fn build(pot: f32, board: &[Card], combos: [Vec<Combo>; 2], suits: SuitSwaps) -> Game {
         let twin = [0, 1].map(|p| {
             combos[p]
                 .iter()
@@ -216,19 +256,6 @@ impl Game {
                 .map(|card| combos[p].iter().map(|c| c.holds(card)).collect())
                 .collect()
         });
-        let specs = crate::lock::parse(spot, board)?;
-        let mut suits = suit_swaps(board, &combos, spot.isomorphism);
-        if !specs.is_empty() {
-            let kept: Vec<bool> = suits
-                .pairs
-                .iter()
-                .map(|&(x, y)| crate::lock::keeps(&specs, x, y))
-                .collect();
-            let mut pairs = kept.iter();
-            suits.pairs.retain(|_| *pairs.next().expect("a flag per swap"));
-            let mut swaps = kept.iter();
-            suits.swaps.retain(|_| *swaps.next().expect("a flag per swap"));
-        }
         // each slot that needs a table, with its board
         let mut boards: Vec<(usize, Vec<Card>)> = vec![(NO_CARD, board.to_vec())];
         let mut next = vec![Vec::new(); NO_CARD + 1];
@@ -259,14 +286,15 @@ impl Game {
             _ => {}
         }
         let mut game = Game {
-            pot: spot.pot,
+            pot,
             combos,
             twin,
             held,
             holding,
-            swaps: suits.swaps,
+            suits,
+            extra: [Vec::new(), Vec::new()],
             next,
-            specs,
+            specs: Vec::new(),
             locks: Vec::new(),
             tables: (0..SLOTS).map(|_| None).collect(),
         };
@@ -277,12 +305,19 @@ impl Game {
         for (slot, table) in built {
             game.tables[slot] = Some(table);
         }
-        Ok(game)
+        game
     }
 
-    /// Bytes the showdown tables take.
+    /// Bytes the showdown tables take, with those that value the extra hands
+    /// of one player at a time.
     fn table_bytes(&self) -> usize {
-        self.tables.iter().flatten().map(Table::bytes).sum()
+        let own: usize = self.tables.iter().flatten().map(Table::bytes).sum();
+        let extra = self.extra[0].len().max(self.extra[1].len());
+        if extra == 0 {
+            return own;
+        }
+        let per_hand = size_of::<Hand>() + size_of::<Step>() + size_of::<bool>();
+        2 * own + self.tables.iter().flatten().count() * extra * per_hand
     }
 
     fn table(&self, board: &[Card]) -> Table {
@@ -683,7 +718,7 @@ fn train(
                     *o += x;
                 }
                 for &(_, swap) in &deal.mirrors {
-                    for (o, &to) in out.iter_mut().zip(&g.swaps[swap][t]) {
+                    for (o, &to) in out.iter_mut().zip(&g.suits.swaps[swap][t]) {
                         *o += sub[to as usize];
                     }
                 }
@@ -821,13 +856,13 @@ fn value(g: &Game, node: &Node, mode: Mode, t: usize, ro: &[f32], out: &mut [f32
                         }
                         Some(swap) => {
                             let mut swapped = take(ro.len());
-                            for (s, &to) in swapped.iter_mut().zip(&g.swaps[swap][1 - t]) {
+                            for (s, &to) in swapped.iter_mut().zip(&g.suits.swaps[swap][1 - t]) {
                                 *s = ro[to as usize];
                             }
                             g.without_into(1 - t, &swapped, deals[i].card, &mut ro2);
                             let mut back = take(out.len());
                             value(g, &children[i], mode, t, &ro2, &mut back);
-                            for (s, &to) in sub.iter_mut().zip(&g.swaps[swap][t]) {
+                            for (s, &to) in sub.iter_mut().zip(&g.suits.swaps[swap][t]) {
                                 *s = back[to as usize];
                             }
                         }
@@ -1099,9 +1134,16 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
         .iter()
         .map(|l| report(&game, &root, l))
         .collect::<Result<_, _>>()?;
-    let root_values = spot
-        .root_values
-        .then(|| [0, 1].map(|t| root_values(&game, &root, t)));
+    let board = crate::cards::parse_board(&spot.board)?;
+    let root_values = spot.root_values.then(|| {
+        [0, 1].map(|t| {
+            let mut values = root_values(&game, &root, t);
+            if !game.extra[t].is_empty() {
+                values.extend(root_values_as(&game.with_extra(&board, t), &root, t, Mode::Best));
+            }
+            values
+        })
+    });
     Ok(Solution {
         root_values,
         iterations,
@@ -1116,6 +1158,55 @@ pub fn solve(spot: &Spot) -> Result<Solution, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Extra hands with the same cards as the range are worth what a best
+    /// response makes of the range, over an untrained tree with shared cards.
+    #[test]
+    fn extra_hands_are_worth_their_best_response() {
+        for (board, flop) in [("Qs 9s 4h 2h", ""), ("Qs 7s 4s", r#""flop": {"bet": [50]},"#)] {
+            let spot: Spot = serde_json::from_str(&format!(
+                r#"{{"board": "{board}", "oop_range": "AA,KQs,99:0.5", "ip_range": "AA,QJs,KQs:0.3",
+                    "pot": 10, "stack": 30, {flop} "turn": {{"bet": [50]}}, "river": {{"bet": [50]}},
+                    "target_exploitability": 1, "max_iterations": 1}}"#
+            ))
+            .unwrap();
+            let (mut game, street) = prepare(&spot).unwrap();
+            assert!(!game.suits.pairs.is_empty());
+            game.extra = game.combos.clone().map(|hands| {
+                let unweighted = |c: Combo| Combo { weight: 0.0, ..c };
+                hands.into_iter().map(unweighted).collect()
+            });
+            let sizes = [game.combos[0].len(), game.combos[1].len()];
+            let root = Builder::new(&spot, street, sizes, &game.next).build();
+            let cards = crate::cards::parse_board(board).unwrap();
+            for t in 0..2 {
+                let own = root_values_as(&game, &root, t, Mode::Best);
+                let extra = root_values_as(&game.with_extra(&cards, t), &root, t, Mode::Best);
+                assert_eq!(own.len(), extra.len());
+                for (a, b) in own.iter().zip(&extra) {
+                    assert_eq!((&a.cards, a.ev), (&b.cards, b.ev));
+                    assert_eq!(b.weight, 0.0);
+                }
+            }
+        }
+    }
+
+    /// A swap that the extra hands don't allow is not used to share cards.
+    #[test]
+    fn extra_hands_keep_only_the_suit_swaps_they_respect() {
+        let swaps = |hands: &str| {
+            let spot: Spot = serde_json::from_str(&format!(
+                r#"{{"board": "Qs 9s 4h 2h", "oop_range": "AA,KQs", "ip_range": "AA,QJs",
+                    "pot": 10, "stack": 30, "turn": {{"bet": [50]}}, "river": {{"bet": [50]}},
+                    "root_values": true, "value_hands": {{"ip": "{hands}"}},
+                    "target_exploitability": 1, "max_iterations": 1}}"#
+            ))
+            .unwrap();
+            prepare(&spot).unwrap().0.suits.pairs
+        };
+        assert_eq!(swaps("76s,AA").len(), 1);
+        assert!(swaps("7c6c").is_empty());
+    }
 
     /// The chance node after both players check.
     fn first_chance(node: &mut Node) -> &mut Node {

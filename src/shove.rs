@@ -51,8 +51,9 @@ pub struct ShoveSpot {
     #[serde(default)]
     pub folded_stacks: Vec<f64>,
     /// The prizes still to be won, first place first. Results are worth chips
-    /// when left out. Two places that pay the same or nearly the same are
-    /// refused, and so are stacks over 40 big blinds with prizes.
+    /// when left out. Each has to be at least 1.2 times the next, not
+    /// counting what every player left is sure of, and the shorter of the two
+    /// stacks can be at most 40 big blinds.
     #[serde(default)]
     pub prizes: Option<Vec<f64>>,
     /// Stop once neither player can gain more than this percent of the pot by

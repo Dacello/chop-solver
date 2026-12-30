@@ -150,6 +150,53 @@ fn gains_match_a_sum_over_every_deal() {
     }
 }
 
+/// Every value reported for a hand, worked out from one of its combos, with
+/// each blind having the bigger stack.
+#[test]
+fn reported_values_match_a_sum_over_every_deal() {
+    let table = equities();
+    for stacks in [[15, 10], [6, 15]] {
+        let mut game = bubble();
+        game["stacks"] = json!(stacks);
+        game["max_iterations"] = json!(7);
+        let out = solve_shove(&spot(game)).unwrap();
+        let (shove, call, o) = (shoves(&out), calls(&out), out.outcomes);
+        // how often the hand wins, ties and loses against a range, and how
+        // often it meets no hand of the range
+        let against = |h: usize, range: &[f64]| {
+            let (mut deals, mut win, mut lose, mut met) = (0.0, 0.0, 0.0, 0.0);
+            for (g, often) in range.iter().enumerate() {
+                if let (Some(won), Some(lost)) = (table.wins(h, g), table.wins(g, h)) {
+                    deals += 1.0;
+                    met += often;
+                    win += often * won as f64 / BOARDS as f64;
+                    lose += often * lost as f64 / BOARDS as f64;
+                }
+            }
+            [win, met - win - lose, lose, deals - met].map(|x| x / deals)
+        };
+        let same = |a: f64, b: f64, hand: &str| assert!((a - b).abs() < 1e-9, "{hand}: {a} and {b}");
+        for r in &out.shove {
+            let [win, tie, lose, folds] = against(combos(&r.hand)[0], &call);
+            let ev = win * o.small_blind_wins[0]
+                + tie * o.tie[0]
+                + lose * o.big_blind_wins[0]
+                + folds * o.big_blind_folds[0];
+            same(r.shove_ev, ev, &r.hand);
+            same(r.fold_ev, o.small_blind_folds[0], &r.hand);
+        }
+        for r in &out.call {
+            let [win, tie, lose, _] = against(combos(&r.hand)[0], &shove);
+            let met = win + tie + lose;
+            let ev = win * o.big_blind_wins[1] + tie * o.tie[1] + lose * o.small_blind_wins[1];
+            same(r.win.unwrap(), win / met, &r.hand);
+            same(r.tie.unwrap(), tie / met, &r.hand);
+            same(r.call_ev.unwrap(), ev / met, &r.hand);
+            same(r.fold_ev, o.big_blind_folds[1], &r.hand);
+        }
+    }
+}
+
 #[test]
 fn reports_the_accuracy_and_whether_it_was_reached() {
     let out = solved(bubble());

@@ -665,10 +665,13 @@ settles on play that can't be exploited, as with
 [three players](#three-players-on-the-turn-and-river), and `gains` is the
 check on each solve. The example above takes 20 iterations.
 
-`gains` says what the play gives up, not how close it is to a tighter solve.
-Where a decision hardly matters, such as calling a small blind who hardly ever
-shoves, how often a hand calls can still be well off within the target. Set a
-lower target if you need those frequencies.
+`gains` says what the play gives up, not how close each hand is to its best
+play. How often a hand near break-even shoves or calls can be well off within
+the target, and which of its choices is worth more can come out wrong by a
+little. The spots to watch are two blinds of 20 big blinds or more with shorter
+stacks behind them. There a solve may never reach its target, and more
+iterations or a lower target can make it worse. Check that `stopped` is
+`target` before you use a solve with `prizes`.
 
 ICM knows only the stacks and the prizes. It leaves out skill, who pays the
 blinds next and how the rest of the tournament will be played.

@@ -26,6 +26,9 @@ cargo clippy --release --all-targets -- -D warnings
 RAYON_NUM_THREADS=2 cargo test --release -- --include-ignored
 ```
 
+`rust-toolchain.toml` sets the Rust version, here and in CI. Update it in a
+pull request of its own, since a new clippy can fail code nobody touched.
+
 Run tests in release mode; the solver tests are too slow in debug builds.
 The default run solves the 40 river spots in `bench/spots/` and checks each
 top action against GTOpen. The ignored tests do the same for the 20 turn
@@ -39,6 +42,11 @@ minutes, so run them for any change to the solver itself.
   `bench/spots/` with the old and the new binary and compare the output,
   `seconds` aside. Unless `max_seconds` stops it, a heads-up solve gives
   the same result on every run and any number of threads.
+- The tests compare solves with the records in `bench/results/`, so a change
+  that moves results fails them. If results are meant to move, record the
+  new ones with
+  `CHOP_SOLVER_RECORD=1 cargo test --release -- --include-ignored`, commit
+  them in the same pull request and say in the changelog that results move.
 - Performance changes should give timings before and after on the same
   machine and thread count.
 - Keep `README.md` and `CHANGELOG.md` up to date with any change to the input

@@ -1,11 +1,15 @@
 //! Checks the solver against GTOpen on the 60 spots in `bench/spots/`: for one
 //! hand per spot, how often we take GTOpen's most frequent action must be
 //! within 0.15 of how often GTOpen takes it. River spots run by default; turn
-//! spots are slow in a debug build and run with `--ignored`.
+//! spots are slow in a debug build and run with `--ignored`. The solves also
+//! have to match `bench/results/`, bit for bit.
+
+mod common;
 
 use chop_solver::solve::{solve, NodeReport};
 use chop_solver::spot::Spot;
 use chop_solver::tree::Kind;
+use common::Record;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -52,11 +56,13 @@ fn check(street: &str) {
     let refs: References =
         serde_json::from_str(&std::fs::read_to_string(format!("{BENCH}/gtopen.json")).unwrap()).unwrap();
     let mut misses = Vec::new();
+    let mut record = Record::new(street);
     for r in refs.spots.iter().filter(|r| r.spot.contains(street)) {
         let spot: Spot =
             serde_json::from_str(&std::fs::read_to_string(format!("{BENCH}/spots/{}", r.spot)).unwrap())
                 .unwrap();
         let out = solve(&spot).unwrap();
+        record.add(&r.spot, &out);
         assert!(
             out.exploitability_pct <= spot.target_exploitability as f64 + 1e-6,
             "{}",
@@ -76,6 +82,7 @@ fn check(street: &str) {
         }
     }
     assert!(misses.is_empty(), "{misses:#?}");
+    record.check();
 }
 
 #[test]

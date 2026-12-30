@@ -651,10 +651,13 @@ and:
   or calls and what each choice is worth, in the same unit as `outcomes`.
   `call` also has how often the hand wins and ties against the hands that
   shove. `call_ev`, `win` and `tie` are null if the small blind never shoves.
+  If it hardly ever does, they are against the few hands it does shove.
 - `gains`: what each player could gain by changing only their own play, in
   the same unit.
 - `exploitability_pct`: the larger gain as a percent of the pot. With
-  `prizes`, the pot is worth its share of the chips in play.
+  `prizes`, the pot is worth its share of the chips in play, counted in the
+  prize money still to be won. If every player left is already paid, that
+  leaves out what the last place pays.
 
 In prize money the two players' results don't add up to a fixed amount: when
 they clash, the players who folded gain. So nothing guarantees that a solve

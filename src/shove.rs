@@ -106,18 +106,22 @@ impl ShoveSpot {
     }
 
     /// What the pot is worth. With prizes, its share of the chips in play is
-    /// its share of the prizes.
+    /// its share of the prize money still to be won. What the last place pays
+    /// is everyone's already.
     fn pot_value(&self) -> f64 {
         match &self.prizes {
             None => self.pot(),
             Some(prizes) => {
                 let chips = self.stacks.iter().chain(&self.folded_stacks).sum::<f64>() + self.dead;
-                self.pot() / chips * prizes.iter().sum::<f64>()
+                let players = self.stacks.len() + self.folded_stacks.len();
+                let paid = prizes.get(players - 1).map_or(0.0, |last| last * players as f64);
+                self.pot() / chips * (prizes.iter().sum::<f64>() - paid)
             }
         }
     }
 
-    /// What every way the hand can end is worth.
+    /// What every way the hand can end is worth, for a spot that passes
+    /// [`ShoveSpot::validate`].
     pub fn outcomes(&self) -> Outcomes {
         let antes = self.antes[0] + self.antes[1] + self.dead;
         let [a, b] = [0, 1].map(|p| self.stacks[p] - self.antes[p]);
@@ -158,7 +162,8 @@ pub struct ShoveSolution {
     pub stopped: Stop,
     pub iterations: u32,
     /// The larger of the two gains, as a percent of the pot. With prizes the
-    /// pot is worth its share of the chips in play.
+    /// pot is worth its share of the chips in play, counted in the prize
+    /// money still to be won.
     pub exploitability_pct: f64,
     /// What the small blind and the big blind could each gain by changing
     /// only their own play, in chips or prize money.
@@ -369,6 +374,11 @@ impl Trainer {
     }
 }
 
+/// How often, at the least, the big blind trains against each hand shoving.
+/// When nobody shoves it would otherwise learn nothing and keep its starting
+/// play, which can be what stops the small blind from shoving.
+const TRACE: f64 = 1e-6;
+
 struct Game {
     matchups: &'static Matchups,
     outcomes: Outcomes,
@@ -446,7 +456,8 @@ pub fn solve_shove(spot: &ShoveSpot) -> Result<ShoveSolution, String> {
         iterations += 1;
         let keep = Keep::at(iterations);
         small.update(&keep, &game.shove_edges(&second(&big.regret)));
-        big.update(&keep, &game.call_edges(&second(&small.regret)));
+        let shove: PerClass = second(&small.regret).iter().map(|s| s.max(TRACE)).collect();
+        big.update(&keep, &game.call_edges(&shove));
 
         let last = iterations == spot.max_iterations;
         let late = spot

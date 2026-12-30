@@ -216,3 +216,49 @@ fn a_combo_wins_as_often_as_its_class() {
         assert!((row.win.unwrap() - won / faced).abs() < 1e-9, "{name}");
     }
 }
+
+/// Two prizes the same size: chips won are worth little, and going out costs
+/// everything. The big blind still has to learn its play when nobody shoves.
+#[test]
+fn equal_prizes_teach_the_big_blind_to_fold() {
+    for (stacks, folded, prizes) in [
+        ([20, 20], json!([6, 6]), json!([100, 100, 100])),
+        ([5, 30], json!([1, 1]), json!([100, 100, 100])),
+        // double or nothing: half the players are paid, all the same
+        ([12, 9], json!([10, 10]), json!([200, 200])),
+    ] {
+        let mut game = bubble();
+        game["stacks"] = json!(stacks);
+        game["folded_stacks"] = folded;
+        game["prizes"] = prizes;
+        let out = solved(game);
+        for row in &out.call {
+            let Some(call_ev) = row.call_ev else { continue };
+            // clearly worse than folding, by a tenth of a prize
+            if call_ev < row.fold_ev - 10.0 {
+                assert!(row.call < 0.01, "{stacks:?}: {row:?}");
+            }
+        }
+    }
+    let mut game = bubble();
+    game["stacks"] = json!([20, 20]);
+    game["prizes"] = json!([100, 100, 100]);
+    let out = solved(game);
+    assert!(share(&shoves(&out)) > 99.0);
+    assert!(share(&calls(&out)) < 1.0);
+}
+
+/// Money both players already have doesn't change the play or when to stop.
+#[test]
+fn money_already_won_does_not_loosen_the_target() {
+    let mut game = bubble();
+    game["stacks"] = json!([10, 10]);
+    game["folded_stacks"] = json!([]);
+    game["target_exploitability"] = json!(0.1);
+    game["prizes"] = json!([100]);
+    let bare = solved(game.clone());
+    game["prizes"] = json!([1000, 900]);
+    let paid = solved(game);
+    assert_eq!(bare.iterations, paid.iterations);
+    assert!((bare.exploitability_pct - paid.exploitability_pct).abs() < 1e-6);
+}

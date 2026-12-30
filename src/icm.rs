@@ -7,7 +7,7 @@
 pub const MAX_PLAYERS: usize = 12;
 
 /// Each player's expected prize. `prizes` starts with first place, and places
-/// past its end pay nothing. Players without chips share the lowest places.
+/// past its end pay nothing. Every amount must be finite. Players without chips share the lowest places.
 ///
 /// # Panics
 ///

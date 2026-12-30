@@ -22,11 +22,11 @@ pub const CLASSES: usize = 169;
 
 const MAX_CHIPS: f64 = 1e7;
 const MAX_ITERATIONS: u32 = 100_000;
-/// With prizes, how many times the smallest prize the first has to be, and
-/// how many big blinds the shorter stack can be. Past either, a call can risk
-/// so much more than the pot is worth that a solve within its target can still
-/// be far from the right play.
-const MIN_PRIZE_RATIO: f64 = 1.1;
+/// With prizes, how many times the next prize each has to be, and how many big
+/// blinds the shorter stack can be. Past either, a call can risk so much more
+/// than the pot is worth that a solve within its target can still be far from
+/// the right play.
+const MIN_PRIZE_RATIO: f64 = 1.2;
 const MAX_PRIZE_DEPTH: f64 = 40.0;
 /// Iterations between accuracy checks.
 const CHECK_EVERY: u32 = 10;
@@ -51,8 +51,8 @@ pub struct ShoveSpot {
     #[serde(default)]
     pub folded_stacks: Vec<f64>,
     /// The prizes still to be won, first place first. Results are worth chips
-    /// when left out. Prizes that are nearly equal are refused, and so are
-    /// stacks over 40 big blinds with prizes.
+    /// when left out. Two places that pay the same or nearly the same are
+    /// refused, and so are stacks over 40 big blinds with prizes.
     #[serde(default)]
     pub prizes: Option<Vec<f64>>,
     /// Stop once neither player can gain more than this percent of the pot by
@@ -65,7 +65,7 @@ pub struct ShoveSpot {
 }
 
 impl ShoveSpot {
-    /// Rejects input that is malformed.
+    /// Rejects input that is malformed or outside what a solve supports.
     pub fn validate(&self) -> Result<(), String> {
         let fine = |a: &f64| a.is_finite() && *a >= 0.0 && *a <= MAX_CHIPS;
         let mut amounts = self.stacks.iter().chain(&self.blinds).chain(&self.antes);
@@ -89,20 +89,21 @@ impl ShoveSpot {
             if prizes.is_empty() || prizes.len() > players {
                 return Err("prizes needs one to as many places as there are players".into());
             }
-            if !prizes.iter().all(fine) || prizes.windows(2).any(|p| p[0] < p[1]) {
+            if !prizes.iter().all(fine) {
+                return Err(format!("prizes must be between 0 and {MAX_CHIPS}"));
+            }
+            if prizes.windows(2).any(|p| p[0] < p[1]) {
                 return Err("prizes must run from the largest to the smallest".into());
             }
-            if prizes[0] == prizes.get(players - 1).copied().unwrap_or(0.0) {
+            let left = self.prizes_left(prizes);
+            if left[0] <= 0.0 {
                 return Err("prizes must pay some places more than others".into());
             }
-            let left = self.prizes_left(prizes);
-            let smallest = left.iter().rfind(|prize| **prize > 0.0);
-            let one_prize = left.get(1).is_none_or(|prize| *prize <= 0.0);
-            if !one_prize && smallest.is_some_and(|s| left[0] < s * (MIN_PRIZE_RATIO - 1e-9)) {
+            if left.windows(2).any(|p| p[0] < p[1] * (MIN_PRIZE_RATIO - 1e-9)) {
                 return Err(format!(
-                    "equal or nearly equal prizes aren't supported: first place must win at \
-                     least {MIN_PRIZE_RATIO} times the smallest prize, not counting what \
-                     every player left is sure of"
+                    "equal or nearly equal prizes aren't supported: each prize must be at \
+                     least {MIN_PRIZE_RATIO} times the next, not counting what every player \
+                     left is sure of"
                 ));
             }
             if self.stacks[0].min(self.stacks[1]) > MAX_PRIZE_DEPTH * self.blinds[1] {
@@ -129,11 +130,18 @@ impl ShoveSpot {
     }
 
     /// Each prize without what every player left is sure of, which is the
-    /// last place's prize.
+    /// last place's prize. A difference that is only rounding counts as none.
     fn prizes_left(&self, prizes: &[f64]) -> Vec<f64> {
         let players = self.stacks.len() + self.folded_stacks.len();
         let last = prizes.get(players - 1).copied().unwrap_or(0.0);
-        prizes.iter().map(|prize| prize - last).collect()
+        let left = |prize: &f64| {
+            if prize - last > prize * 1e-9 {
+                prize - last
+            } else {
+                0.0
+            }
+        };
+        prizes.iter().map(left).collect()
     }
 
     /// What the pot is worth. With prizes, its share of the chips in play is
@@ -555,13 +563,31 @@ mod tests {
         refused(&|s| s.prizes = Some(vec![]), "places");
         refused(&|s| s.prizes = Some(vec![1.0; 5]), "places");
         refused(&|s| s.prizes = Some(vec![200.0, 300.0]), "largest");
+        refused(&|s| s.prizes = Some(vec![2e7, 1e7]), "prizes must be between");
+        refused(&|s| s.prizes = Some(vec![500.0, -1.0]), "prizes must be between");
         refused(&|s| s.prizes = Some(vec![250.0; 4]), "more than others");
-        for prizes in [vec![200.0; 3], vec![200.0; 2], vec![209.0, 200.0]] {
+        // equal but for rounding
+        refused(
+            &|s| s.prizes = Some(vec![0.1 + 0.2, 0.3, 0.3, 0.3]),
+            "more than others",
+        );
+        for prizes in [
+            vec![200.0; 3],
+            vec![200.0; 2],
+            vec![239.0, 200.0],
+            // a satellite that pays the next place less
+            vec![1000.0, 1000.0, 400.0],
+            vec![1300.0, 1000.0, 1000.0],
+            // $900 of each prize is already everyone's
+            vec![1000.0, 1000.0, 1000.0, 900.0],
+        ] {
             refused(&|s| s.prizes = Some(prizes.clone()), "nearly equal");
         }
-        // $900 of each prize is already everyone's
         refused(
-            &|s| s.prizes = Some(vec![1000.0, 1000.0, 1000.0, 900.0]),
+            &|s| {
+                s.folded_stacks = vec![6.0; 3];
+                s.prizes = Some(vec![1000.0, 1000.0, 1000.0, 900.0]);
+            },
             "nearly equal",
         );
         refused(&|s| s.stacks = [40.5, 41.0], "40 big blinds");
@@ -577,7 +603,8 @@ mod tests {
             (s.stacks, s.prizes) = (stacks, prizes);
             s.validate().unwrap();
         };
-        fine([40.0, 200.0], Some(vec![220.0, 200.0]));
+        fine([40.0, 200.0], Some(vec![240.0, 200.0]));
+        fine([40.0, 40.0], Some(vec![288.0, 240.0, 200.0]));
         fine([40.0, 40.0], Some(vec![200.0]));
         fine([40.0, 40.0], Some(vec![1000.0, 900.0, 900.0, 900.0]));
         // chips have no limits

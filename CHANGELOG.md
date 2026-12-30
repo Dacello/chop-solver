@@ -6,8 +6,8 @@
   shove or fold, with a stack for each player and antes. Results are worth
   chips, or prize money when the spot has `prizes`. The output reports what
   each player could gain by changing only their own play.
-  Equal or nearly equal prizes, and prizes with both stacks over 40 big
-  blinds, are refused for now.
+  Payouts where two places win the same or nearly the same, and prizes with
+  both stacks over 40 big blinds, are refused for now.
 - `icm::prize_money` gives each player's expected prize from the stacks.
 - Every other result is unchanged.
 

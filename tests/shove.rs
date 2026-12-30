@@ -162,9 +162,40 @@ fn reports_the_accuracy_and_whether_it_was_reached() {
     let mut game = bubble();
     game["target_exploitability"] = json!(0);
     game["max_iterations"] = json!(20);
-    let out = solve_shove(&spot(game)).unwrap();
+    let out = solve_shove(&spot(game.clone())).unwrap();
     assert_eq!((out.stopped, out.iterations), (Stop::Iterations, 20));
     assert!(out.exploitability_pct > 0.0);
+
+    // chips from players who folded are in the pot too
+    game["dead"] = json!(0.5);
+    game["max_iterations"] = json!(7);
+    let out = solve_shove(&spot(game)).unwrap();
+    assert!(out.exploitability_pct > 0.0);
+    let pot = 3.0 / 37.5 * 1000.0;
+    let most = out.gains[0].max(out.gains[1]);
+    assert!((out.exploitability_pct - most / pot * 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn stops_when_out_of_time() {
+    let mut game = bubble();
+    game["target_exploitability"] = json!(0);
+    game["max_seconds"] = json!(1e-9);
+    let out = solve_shove(&spot(game)).unwrap();
+    assert_eq!((out.stopped, out.iterations), (Stop::Deadline, 1));
+}
+
+/// The second pass plays each hand one way. The first plays every hand half
+/// the time, which would show in the average.
+#[test]
+fn the_first_pass_stays_out_of_the_average() {
+    let mut game = bubble();
+    game["target_exploitability"] = json!(0);
+    game["max_iterations"] = json!(2);
+    let out = solve_shove(&spot(game)).unwrap();
+    for play in shoves(&out).into_iter().chain(calls(&out)) {
+        assert!(play == 0.0 || play == 1.0, "{play}");
+    }
 }
 
 /// Prize money makes the big blind fold hands that call for chips.
@@ -224,9 +255,8 @@ fn a_combo_wins_as_often_as_its_class() {
 fn the_target_is_tight_enough() {
     let prizes = [
         json!([500, 300, 200]),
-        json!([110, 100, 100]),
-        json!([110, 110, 100]),
-        json!([550, 500]),
+        json!([144, 120, 100]),
+        json!([600, 500]),
         json!([100]),
         json!([1000, 900, 890, 890]),
         Value::Null,
@@ -258,11 +288,13 @@ fn the_target_is_tight_enough() {
 /// blind it can shove.
 #[test]
 fn a_solve_gets_past_never_shoving() {
-    for stacks in [[20, 20], [40, 40]] {
+    for stacks in [[15, 15], [40, 40]] {
         let mut game = bubble();
         game["stacks"] = json!(stacks);
+        game["blinds"] = json!([0, 1]);
+        game["antes"] = json!([0, 0]);
         game["folded_stacks"] = json!([1, 1]);
-        game["prizes"] = json!([110, 100, 100]);
+        game["prizes"] = json!([144, 120, 100]);
         let out = solved(game);
         assert!(
             share(&shoves(&out)) > 95.0,

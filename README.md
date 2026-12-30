@@ -633,9 +633,9 @@ and has paid a 1bb ante:
 | `antes` | no | The ante each of the two paid on top of the blind. Default 0. |
 | `dead` | no | Chips in the pot from players who have folded. Default 0. |
 | `folded_stacks` | no | What each player who folded has left. It only matters with `prizes`. At most 12 players in all. |
-| `prizes` | no | The prizes still to be won, first place first. Left out, results are worth chips. First place must win at least 1.1 times the smallest prize, not counting what every player left is sure of, so satellites and double-or-nothings aren't supported. With prizes, the shorter of the two stacks can be at most 40 big blinds. |
+| `prizes` | no | The prizes still to be won, first place first. Left out, results are worth chips. Each prize must be at least 1.2 times the next, not counting what every player left is sure of, so payouts where two places win the same, such as satellites and double-or-nothings, aren't supported. With prizes, the shorter of the two stacks can be at most 40 big blinds. |
 | `target_exploitability` | yes | Stop once neither player can gain more than this percent of the pot by changing only their own play. |
-| `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
+| `max_iterations` | yes | Stop after this many iterations (at most 100,000). The first pass learns nothing, so a solve stopped there plays every hand half the time. |
 | `max_seconds` | no | Stop after this many seconds. |
 
 With `prizes`, a result is worth the player's prize money by the Independent
@@ -664,6 +664,11 @@ they clash, the players who folded gain. So nothing guarantees that a solve
 settles on play that can't be exploited, as with
 [three players](#three-players-on-the-turn-and-river), and `gains` is the
 check on each solve. The example above takes 20 iterations.
+
+`gains` says what the play gives up, not how close it is to a tighter solve.
+Where a decision hardly matters, such as calling a small blind who hardly ever
+shoves, how often a hand calls can still be well off within the target. Set a
+lower target if you need those frequencies.
 
 ICM knows only the stacks and the prizes. It leaves out skill, who pays the
 blinds next and how the rest of the tournament will be played.

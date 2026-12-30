@@ -217,35 +217,60 @@ fn a_combo_wins_as_often_as_its_class() {
     }
 }
 
-/// Two prizes the same size: chips won are worth little, and going out costs
-/// everything. The big blind still has to learn its play when nobody shoves.
+/// The plays at the usual target are close to those of a solve 50 times
+/// tighter, from flat prizes to a single one and from short stacks to the
+/// deepest allowed.
 #[test]
-fn equal_prizes_teach_the_big_blind_to_fold() {
-    for (stacks, folded, prizes) in [
-        ([20, 20], json!([6, 6]), json!([100, 100, 100])),
-        ([5, 30], json!([1, 1]), json!([100, 100, 100])),
-        // double or nothing: half the players are paid, all the same
-        ([12, 9], json!([10, 10]), json!([200, 200])),
-    ] {
-        let mut game = bubble();
-        game["stacks"] = json!(stacks);
-        game["folded_stacks"] = folded;
-        game["prizes"] = prizes;
-        let out = solved(game);
-        for row in &out.call {
-            let Some(call_ev) = row.call_ev else { continue };
-            // clearly worse than folding, by a tenth of a prize
-            if call_ev < row.fold_ev - 10.0 {
-                assert!(row.call < 0.01, "{stacks:?}: {row:?}");
+fn the_target_is_tight_enough() {
+    let prizes = [
+        json!([500, 300, 200]),
+        json!([110, 100, 100]),
+        json!([110, 110, 100]),
+        json!([550, 500]),
+        json!([100]),
+        json!([1000, 900, 890, 890]),
+        Value::Null,
+    ];
+    for prizes in &prizes {
+        for stacks in [[6, 6], [15, 6], [6, 15], [20, 20], [100, 25], [40, 40]] {
+            for folded in [[6.0, 6.0], [1.0, 1.0], [0.3, 15.0]] {
+                let mut game = bubble();
+                game["stacks"] = json!(stacks);
+                game["folded_stacks"] = json!(folded);
+                game["prizes"] = prizes.clone();
+                let usual = solved(game.clone());
+                game["target_exploitability"] = json!(0.0002);
+                let tight = solved(game);
+                for (a, b) in [(shoves(&usual), shoves(&tight)), (calls(&usual), calls(&tight))] {
+                    let (a, b) = (share(&a), share(&b));
+                    assert!(
+                        (a - b).abs() < 3.0,
+                        "{prizes} {stacks:?} {folded:?}: {a}% and {b}%"
+                    );
+                }
             }
         }
     }
-    let mut game = bubble();
-    game["stacks"] = json!([20, 20]);
-    game["prizes"] = json!([100, 100, 100]);
-    let out = solved(game);
-    assert!(share(&shoves(&out)) > 99.0);
-    assert!(share(&calls(&out)) < 1.0);
+}
+
+/// On the first pass every small blind hand would rather fold than be called
+/// half the time. The big blind still learns to fold, and that shows the small
+/// blind it can shove.
+#[test]
+fn a_solve_gets_past_never_shoving() {
+    for stacks in [[20, 20], [40, 40]] {
+        let mut game = bubble();
+        game["stacks"] = json!(stacks);
+        game["folded_stacks"] = json!([1, 1]);
+        game["prizes"] = json!([110, 100, 100]);
+        let out = solved(game);
+        assert!(
+            share(&shoves(&out)) > 95.0,
+            "{stacks:?}: {}",
+            share(&shoves(&out))
+        );
+        assert!(share(&calls(&out)) < 1.0, "{stacks:?}: {}", share(&calls(&out)));
+    }
 }
 
 /// Money both players already have doesn't change the play or when to stop.

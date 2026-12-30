@@ -633,7 +633,7 @@ and has paid a 1bb ante:
 | `antes` | no | The ante each of the two paid on top of the blind. Default 0. |
 | `dead` | no | Chips in the pot from players who have folded. Default 0. |
 | `folded_stacks` | no | What each player who folded has left. It only matters with `prizes`. At most 12 players in all. |
-| `prizes` | no | The prizes still to be won, first place first. Left out, results are worth chips. |
+| `prizes` | no | The prizes still to be won, first place first. Left out, results are worth chips. First place must win at least 1.1 times the smallest prize, not counting what every player left is sure of, so satellites and double-or-nothings aren't supported. With prizes, the shorter of the two stacks can be at most 40 big blinds. |
 | `target_exploitability` | yes | Stop once neither player can gain more than this percent of the pot by changing only their own play. |
 | `max_iterations` | yes | Stop after this many iterations (at most 100,000). |
 | `max_seconds` | no | Stop after this many seconds. |

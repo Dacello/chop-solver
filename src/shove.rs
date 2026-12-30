@@ -22,6 +22,12 @@ pub const CLASSES: usize = 169;
 
 const MAX_CHIPS: f64 = 1e7;
 const MAX_ITERATIONS: u32 = 100_000;
+/// With prizes, how many times the smallest prize the first has to be, and
+/// how many big blinds the shorter stack can be. Past either, a call can risk
+/// so much more than the pot is worth that a solve within its target can still
+/// be far from the right play.
+const MIN_PRIZE_RATIO: f64 = 1.1;
+const MAX_PRIZE_DEPTH: f64 = 40.0;
 /// Iterations between accuracy checks.
 const CHECK_EVERY: u32 = 10;
 /// Hands an opponent can hold against two known cards.
@@ -45,7 +51,8 @@ pub struct ShoveSpot {
     #[serde(default)]
     pub folded_stacks: Vec<f64>,
     /// The prizes still to be won, first place first. Results are worth chips
-    /// when left out.
+    /// when left out. Prizes that are nearly equal are refused, and so are
+    /// stacks over 40 big blinds with prizes.
     #[serde(default)]
     pub prizes: Option<Vec<f64>>,
     /// Stop once neither player can gain more than this percent of the pot by
@@ -88,6 +95,22 @@ impl ShoveSpot {
             if prizes[0] == prizes.get(players - 1).copied().unwrap_or(0.0) {
                 return Err("prizes must pay some places more than others".into());
             }
+            let left = self.prizes_left(prizes);
+            let smallest = left.iter().rfind(|prize| **prize > 0.0);
+            let one_prize = left.get(1).is_none_or(|prize| *prize <= 0.0);
+            if !one_prize && smallest.is_some_and(|s| left[0] < s * (MIN_PRIZE_RATIO - 1e-9)) {
+                return Err(format!(
+                    "equal or nearly equal prizes aren't supported: first place must win at \
+                     least {MIN_PRIZE_RATIO} times the smallest prize, not counting what \
+                     every player left is sure of"
+                ));
+            }
+            if self.stacks[0].min(self.stacks[1]) > MAX_PRIZE_DEPTH * self.blinds[1] {
+                return Err(format!(
+                    "with prizes, the shorter of the two stacks can be at most \
+                     {MAX_PRIZE_DEPTH} big blinds"
+                ));
+            }
         }
         if !(self.target_exploitability.is_finite() && self.target_exploitability >= 0.0) {
             return Err("target_exploitability must be a non-negative number".into());
@@ -105,6 +128,14 @@ impl ShoveSpot {
         self.blinds.iter().chain(&self.antes).sum::<f64>() + self.dead
     }
 
+    /// Each prize without what every player left is sure of, which is the
+    /// last place's prize.
+    fn prizes_left(&self, prizes: &[f64]) -> Vec<f64> {
+        let players = self.stacks.len() + self.folded_stacks.len();
+        let last = prizes.get(players - 1).copied().unwrap_or(0.0);
+        prizes.iter().map(|prize| prize - last).collect()
+    }
+
     /// What the pot is worth. With prizes, its share of the chips in play is
     /// its share of the prize money still to be won. What the last place pays
     /// is everyone's already.
@@ -113,9 +144,7 @@ impl ShoveSpot {
             None => self.pot(),
             Some(prizes) => {
                 let chips = self.stacks.iter().chain(&self.folded_stacks).sum::<f64>() + self.dead;
-                let players = self.stacks.len() + self.folded_stacks.len();
-                let paid = prizes.get(players - 1).map_or(0.0, |last| last * players as f64);
-                self.pot() / chips * (prizes.iter().sum::<f64>() - paid)
+                self.pot() / chips * self.prizes_left(prizes).iter().sum::<f64>()
             }
         }
     }
@@ -358,8 +387,10 @@ impl Trainer {
         }
     }
 
-    /// `edge` is what the second action adds over the first.
-    fn update(&mut self, keep: &Keep, edge: &[f64]) {
+    /// `edge` is what the second action adds over the first. The first pass
+    /// plays every hand half the time, having learned nothing, so it stays out
+    /// of the average.
+    fn update(&mut self, keep: &Keep, edge: &[f64], first: bool) {
         let play = second(&self.regret);
         for i in 0..CLASSES {
             let regret = [-play[i] * edge[i], (1.0 - play[i]) * edge[i]];
@@ -368,7 +399,9 @@ impl Trainer {
                 let r = &mut self.regret[i][a];
                 let kept = if *r > 0.0 { keep.positive } else { keep.negative };
                 *r = *r * kept as f64 + regret[a];
-                self.sum[i][a] = self.sum[i][a] * keep.sum as f64 + played[a];
+                if !first {
+                    self.sum[i][a] = self.sum[i][a] * keep.sum as f64 + played[a];
+                }
             }
         }
     }
@@ -455,9 +488,10 @@ pub fn solve_shove(spot: &ShoveSpot) -> Result<ShoveSolution, String> {
     loop {
         iterations += 1;
         let keep = Keep::at(iterations);
-        small.update(&keep, &game.shove_edges(&second(&big.regret)));
+        let first = iterations == 1;
+        small.update(&keep, &game.shove_edges(&second(&big.regret)), first);
         let shove: PerClass = second(&small.regret).iter().map(|s| s.max(TRACE)).collect();
-        big.update(&keep, &game.call_edges(&shove));
+        big.update(&keep, &game.call_edges(&shove), first);
 
         let last = iterations == spot.max_iterations;
         let late = spot
@@ -522,9 +556,32 @@ mod tests {
         refused(&|s| s.prizes = Some(vec![1.0; 5]), "places");
         refused(&|s| s.prizes = Some(vec![200.0, 300.0]), "largest");
         refused(&|s| s.prizes = Some(vec![250.0; 4]), "more than others");
+        for prizes in [vec![200.0; 3], vec![200.0; 2], vec![209.0, 200.0]] {
+            refused(&|s| s.prizes = Some(prizes.clone()), "nearly equal");
+        }
+        // $900 of each prize is already everyone's
+        refused(
+            &|s| s.prizes = Some(vec![1000.0, 1000.0, 1000.0, 900.0]),
+            "nearly equal",
+        );
+        refused(&|s| s.stacks = [40.5, 41.0], "40 big blinds");
         refused(&|s| s.target_exploitability = -1.0, "target");
         refused(&|s| s.max_iterations = 0, "max_iterations");
         refused(&|s| s.max_seconds = Some(0.0), "max_seconds");
+    }
+
+    #[test]
+    fn takes_prizes_and_stacks_up_to_the_limits() {
+        let fine = |stacks: [f64; 2], prizes: Option<Vec<f64>>| {
+            let mut s = spot(r#", "folded_stacks": [6, 6]"#);
+            (s.stacks, s.prizes) = (stacks, prizes);
+            s.validate().unwrap();
+        };
+        fine([40.0, 200.0], Some(vec![220.0, 200.0]));
+        fine([40.0, 40.0], Some(vec![200.0]));
+        fine([40.0, 40.0], Some(vec![1000.0, 900.0, 900.0, 900.0]));
+        // chips have no limits
+        fine([200.0, 200.0], None);
     }
 
     #[test]

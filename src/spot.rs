@@ -174,6 +174,14 @@ impl Spot {
         for (i, lock) in self.locks.iter().enumerate() {
             lock.validate().map_err(|e| crate::lock::named(i, &e))?;
         }
+        if self.value_hands.is_some() {
+            if !self.root_values {
+                return Err("value_hands needs root_values".into());
+            }
+            if !self.locks.is_empty() {
+                return Err("value_hands and locks can't be used together".into());
+            }
+        }
         crate::tree::check_after(self)?;
         Ok(())
     }
@@ -212,6 +220,20 @@ impl Lock {
         }
         Ok(())
     }
+}
+
+/// Hands outside each player's range to give a value. They are never dealt.
+/// The value is a best response, which can be much too high for a hand whose
+/// best line the range rarely takes.
+/// Weights are ignored. A hand without its other suits can stop suits from
+/// being shared, which makes the tree larger.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueHands {
+    #[serde(default)]
+    pub oop: Option<String>,
+    #[serde(default)]
+    pub ip: Option<String>,
 }
 
 /// A heads-up spot at the start of the flop, the turn or the river. The out-of-position
@@ -280,6 +302,9 @@ pub struct Spot {
     /// both players.
     #[serde(default)]
     pub root_values: bool,
+    /// Hands to report in `root_values` although they aren't in the range.
+    #[serde(default)]
+    pub value_hands: Option<ValueHands>,
     /// Decisions where one player's play is fixed for some hands. The solve
     /// finds the best play around them.
     #[serde(default)]

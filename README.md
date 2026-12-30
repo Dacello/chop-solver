@@ -219,6 +219,7 @@ has behind at the start of the street.
 | `after` | no | Actions already taken on the street, see below. The tree starts at the decision they lead to. |
 | `lines` | no | Decisions to report, see below. |
 | `root_values` | no | Whether to report every combo's value at the start of the spot for both players, see Output. Default `false`. |
+| `value_hands` | no | Hands outside the ranges to value as well, as `{"oop": "...", "ip": "..."}`, see Output. Needs `root_values`, and can't be combined with `locks`. |
 | `locks` | no | Decisions where one player's play is fixed for some hands, see below. |
 
 A bet menu:
@@ -376,6 +377,20 @@ average strategies, and `null` when the opponent's range has no hand the
 combo can be dealt against. Weighted by the hands each combo can be dealt
 against, the two players' values add up to the pot.
 
+`value_hands` adds hands that aren't in a player's range, after the range's
+own combos and with a weight of 0. They are never dealt, so the strategies,
+exploitability and other values are those of the ranges alone. Their `ev` is
+what the hand makes by playing its best response against the opponent's
+average strategy. It can be much too high when the hand's best line is one
+its player's range rarely or never takes, such as a raise by a hand stronger
+than any in the range: the opponent never learned to answer that line, and
+more iterations don't change it. Weights are ignored, and combos the board
+or the range already holds are left out.
+Name whole hands such as `76s` rather than single combos: a combo without
+its other suits can stop suits from being shared, which makes the tree
+larger and moves the results in their last digits. The tables these hands
+need count toward `max_memory_mb`.
+
 ## Preflop shove or fold
 
 `chop-solver preflop` and `preflop::solve_preflop` solve the heads-up game
@@ -493,7 +508,9 @@ A leaf has `opener` and `responder`, each a list of `{"hand", "ev"}`:
   value. A later entry wins over an earlier one, so list classes first and
   single combos after them. `cards` is read as `hand`, extra fields are
   ignored and an entry whose `ev` is `null` is skipped, so the entries of a
-  flop solve's `root_values` can be passed as they are.
+  flop solve's `root_values` can be passed as they are. Those from
+  `value_hands` are best-response values, which can be much too high for a
+  hand stronger than those in the range.
 - `missing_ev` is the value of every combo no entry names. Without it, a
   combo in the player's range with no entry is an error. Zero is a safe
   floor: a player can always check and fold the flop.

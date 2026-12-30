@@ -16,7 +16,7 @@ fn swap_suits(card: Card, x: u8, y: u8) -> Card {
 
 /// Where a swap of suits `x` and `y` sends each combo, if it leaves the
 /// range as it is.
-fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
+pub(super) fn swapped(combos: &[Combo], x: u8, y: u8) -> Option<Vec<u16>> {
     let to = |c: &Combo| {
         let [a, b] = c.cards.map(|card| swap_suits(card, x, y));
         combos
@@ -33,6 +33,17 @@ pub(super) struct SuitSwaps {
     pub(super) pairs: Vec<(u8, u8)>,
     /// For each swap and player, the combo each of its combos becomes.
     pub(super) swaps: Vec<[Vec<u16>; 2]>,
+}
+
+impl SuitSwaps {
+    /// Leaves out the swaps `keep` is false for.
+    pub(super) fn retain(&mut self, keep: impl Fn(u8, u8) -> bool) {
+        let kept: Vec<bool> = self.pairs.iter().map(|&(x, y)| keep(x, y)).collect();
+        let mut pairs = kept.iter();
+        self.pairs.retain(|_| *pairs.next().expect("a flag per swap"));
+        let mut swaps = kept.iter();
+        self.swaps.retain(|_| *swaps.next().expect("a flag per swap"));
+    }
 }
 
 fn keeps_board(board: &[Card], x: u8, y: u8) -> bool {

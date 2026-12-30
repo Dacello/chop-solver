@@ -59,16 +59,22 @@ pub struct RootValue {
     pub cards: String,
     pub weight: f32,
     /// The combo's EV in chips from the start of the spot, with both players
-    /// on their average strategies. None when the opponent's range holds no
-    /// hand the combo can be dealt against.
+    /// on their average strategies. A combo from `value_hands` plays its best
+    /// response instead. None when the opponent's range holds no hand the
+    /// combo can be dealt against.
     pub ev: Option<f32>,
 }
 
 /// Player `t`'s combos with their values at the root.
 pub fn root_values(g: &Game, root: &Node, t: usize) -> Vec<RootValue> {
+    root_values_as(g, root, t, Mode::Average)
+}
+
+/// `root_values` with player `t` playing by `mode`.
+pub(super) fn root_values_as(g: &Game, root: &Node, t: usize, mode: Mode) -> Vec<RootValue> {
     let wo = g.weights(1 - t);
     let mut values = vec![0.0; g.combos[t].len()];
-    value(g, root, Mode::Average, t, &wo, &mut values);
+    value(g, root, mode, t, &wo, &mut values);
     let (total, pc) = g.card_sums(1 - t, &wo);
     let none = 1e-6 * total.max(f32::MIN_POSITIVE);
     g.combos[t]

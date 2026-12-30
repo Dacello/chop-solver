@@ -9,6 +9,8 @@
 //! follow given, and [`equity::equities`] has the all-in equity of every pair
 //! of hands. [`three::solve::solve_three`] solves a turn or river spot with
 //! three players and reports what each could gain by changing their own play.
+//! [`shove::solve_shove`] solves blind against blind, shove or fold, paid in
+//! chips or in prize money.
 //!
 //! ```
 //! use chop_solver::{solve::solve, spot::Spot};
@@ -32,9 +34,11 @@ pub mod cards;
 pub mod cells;
 pub mod equity;
 pub mod eval;
+pub mod icm;
 mod lock;
 pub mod preflop;
 pub mod range;
+pub mod shove;
 pub mod solve;
 pub mod spot;
 pub mod three;

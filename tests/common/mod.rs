@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use chop_solver::preflop::{deep::DeepSolution, PreflopSolution};
+use chop_solver::shove::ShoveSolution;
 use chop_solver::solve::{NodeReport, RootValue, Solution};
 use chop_solver::three::solve::ThreeSolution;
 use std::fmt::Write;
@@ -117,6 +118,30 @@ impl Results for DeepSolution {
             hash.text(&leaf.opener_range);
             hash.text(&leaf.responder_range);
             hash.maybe(leaf.value_sum);
+        }
+        line(self.iterations, self.exploitability_pct, hash)
+    }
+}
+
+impl Results for ShoveSolution {
+    fn line(&self) -> String {
+        let mut hash = Hash::new();
+        hash.number(self.exploitability_pct);
+        self.gains.iter().for_each(|x| hash.number(*x));
+        for r in &self.shove {
+            hash.text(&r.hand);
+            [r.shove, r.fold_ev, r.shove_ev]
+                .iter()
+                .for_each(|x| hash.number(*x));
+        }
+        for r in &self.call {
+            hash.text(&r.hand);
+            hash.number(r.call);
+            hash.number(r.fold_ev);
+            for x in [r.call_ev, r.win, r.tie] {
+                hash.number(x.is_some() as u8 as f64);
+                hash.number(x.unwrap_or(0.0));
+            }
         }
         line(self.iterations, self.exploitability_pct, hash)
     }

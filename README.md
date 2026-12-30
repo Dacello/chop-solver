@@ -39,6 +39,8 @@ that app.
   open, and the game where it may also call or 3-bet to one size. The
   second needs the values of its flops from the caller; nothing here solves
   from the first preflop action through the river in one go.
+- Blind against blind before the flop, shove or fold, with a stack for each
+  player. Results are worth chips or tournament prize money.
 - The whole tree is held in memory, so wide ranges with many bet sizes need
   more memory and time. `max_memory_mb` refuses spots that would need more
   memory, and `chop-solver estimate` sizes a spot before solving it. A flop
@@ -111,6 +113,14 @@ chop-solver three three.json --threads 2
 
 It solves a turn or river spot with three players, described under
 [Three players on the turn and river](#three-players-on-the-turn-and-river).
+
+```sh
+chop-solver shove shove.json
+```
+
+It solves blind against blind, shove or fold, described under
+[Blind against blind, for chips or prizes](#blind-against-blind-for-chips-or-prizes).
+It runs on one thread.
 
 A river spot:
 
@@ -595,6 +605,77 @@ minimization is not guaranteed to reach the target; check `stopped`.
 A spot with the call and the 3-bet switched off is the shove-or-fold game,
 and solves to the same answer.
 
+## Blind against blind, for chips or prizes
+
+`chop-solver shove` and `shove::solve_shove` solve the game where everyone
+else has folded, the small blind folds or goes all in, and the big blind
+calls or folds. Either player may hold any hand.
+
+Four players are left in a tournament that pays three. The big blind has 10
+and has paid a 1bb ante:
+
+```json
+{
+  "stacks": [15, 10],
+  "blinds": [0.5, 1],
+  "antes": [0, 1],
+  "folded_stacks": [6, 6],
+  "prizes": [500, 300, 200],
+  "target_exploitability": 0.01,
+  "max_iterations": 10000
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `stacks` | yes | Chips the small blind and the big blind started the hand with, counting what they posted. Each needs more than a big blind after the ante. |
+| `blinds` | yes | The small blind and the big blind. |
+| `antes` | no | The ante each of the two paid on top of the blind. Default 0. |
+| `dead` | no | Chips in the pot from players who have folded. Default 0. |
+| `folded_stacks` | no | What each player who folded has left. It only matters with `prizes`. At most 12 players in all. |
+| `prizes` | no | The prizes still to be won, first place first. Left out, results are worth chips. Each prize must be at least 1.2 times the next, not counting what every player left is sure of, so payouts where two places win the same, such as satellites and double-or-nothings, aren't supported. With prizes, the shorter of the two stacks can be at most 40 big blinds. |
+| `target_exploitability` | yes | Stop once neither player can gain more than this percent of the pot by changing only their own play. |
+| `max_iterations` | yes | Stop after this many iterations (at most 100,000). The first pass learns nothing, so a solve stopped there plays every hand half the time. |
+| `max_seconds` | no | Stop after this many seconds. |
+
+With `prizes`, a result is worth the player's prize money by the Independent
+Chip Model at the stacks the hand leaves behind (`icm::prize_money`). A tie
+is priced from its own stacks, not halfway between winning and losing.
+
+The output has `stopped`, `iterations` and `seconds` as the other solves do,
+and:
+
+- `outcomes`: what each way the hand can end is worth, as
+  `[small blind, big blind]`. In chips that is the stack each is left with.
+- `shove` and `call`: for each of the 169 hand classes, how often it shoves
+  or calls and what each choice is worth, in the same unit as `outcomes`.
+  `call` also has how often the hand wins and ties against the hands that
+  shove. `call_ev`, `win` and `tie` are null if the small blind never shoves.
+  If it hardly ever does, they are against the few hands it does shove.
+- `gains`: what each player could gain by changing only their own play, in
+  the same unit.
+- `exploitability_pct`: the larger gain as a percent of the pot. With
+  `prizes`, the pot is worth its share of the chips in play, counted in the
+  prize money still to be won. If every player left is already paid, that
+  leaves out what the last place pays.
+
+In prize money the two players' results don't add up to a fixed amount: when
+they clash, the players who folded gain. So nothing guarantees that a solve
+settles on play that can't be exploited, as with
+[three players](#three-players-on-the-turn-and-river), and `gains` is the
+check on each solve. The example above takes 20 iterations.
+
+`gains` says what the play gives up, not how close each hand is to its best
+play. How often a hand near break-even shoves or calls can be well off within
+the target, and which of its choices is worth more can come out wrong by a
+little. The spots to watch are two blinds of 15 big blinds or more with shorter
+stacks behind them. There a solve may never reach its target, and more
+iterations or a lower target can make it worse. Check that `stopped` is
+`target` before you use a solve with `prizes`.
+
+ICM knows only the stacks and the prizes. It leaves out skill, who pays the
+blinds next and how the rest of the tournament will be played.
+
 ## Three players on the turn and river
 
 `chop-solver three SPOT.json` and `three::solve::solve_three` solve a turn or
@@ -676,7 +757,10 @@ known in closed form. `tests/preflop.rs` does the same for the preflop game
 and checks its exploitability against a best response worked out one pair of
 hands at a time. `tests/preflop_deep.rs` does both for the game with calls
 and 3-bets, with made-up leaf values, and checks that it agrees with the
-shove-or-fold solve when the call and the 3-bet are off.
+shove-or-fold solve when the call and the 3-bet are off. `tests/shove.rs`
+checks prize money against a published bubble, checks that two players left
+play as they do for chips, and works out both players' gains one pair of
+hands at a time.
 
 `bench/results/` records the exact results of the bench solves and of one
 small spot of each kind (`tests/results.rs`), so a change that moves them
@@ -708,6 +792,10 @@ tests. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 - Michael Johanson, Kevin Waugh, Michael Bowling and Martin Zinkevich,
   "Accelerating Best Response Calculation in Large Extensive Games", IJCAI
   2011, for showdown values in one pass over hands sorted by strength.
+
+- David Harville, "Assigning Probabilities to the Outcomes of Multi-Entry
+  Competitions", Journal of the American Statistical Association 1973, for
+  the Independent Chip Model.
 
 ## License
 

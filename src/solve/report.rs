@@ -15,8 +15,8 @@ pub struct ComboReport {
     /// Average strategy, in the order of the node's actions.
     pub strategy: Vec<f32>,
     /// EV of each action in chips from the start of the spot, against the
-    /// opponents' average strategies. After a turn or river action the combo
-    /// plays its best response, and after a preflop one its average
+    /// opponents' average strategies. After a flop, turn or river action the
+    /// combo plays its best response, and after a preflop one its average
     /// strategy. None when no opponent combo reaches the node.
     pub ev: Vec<Option<f32>>,
 }

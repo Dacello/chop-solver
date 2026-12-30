@@ -668,7 +668,7 @@ check on each solve. The example above takes 20 iterations.
 `gains` says what the play gives up, not how close each hand is to its best
 play. How often a hand near break-even shoves or calls can be well off within
 the target, and which of its choices is worth more can come out wrong by a
-little. The spots to watch are two blinds of 20 big blinds or more with shorter
+little. The spots to watch are two blinds of 15 big blinds or more with shorter
 stacks behind them. There a solve may never reach its target, and more
 iterations or a lower target can make it worse. Check that `stopped` is
 `target` before you use a solve with `prizes`.

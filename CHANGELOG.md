@@ -9,7 +9,12 @@
   Payouts where two places win the same or nearly the same, and prizes with
   both stacks over 40 big blinds, are refused for now.
 - `icm::prize_money` gives each player's expected prize from the stacks.
-- Every other result is unchanged.
+- The EVs of actions in postflop spots move, heads-up and three-player. They
+  now have the combo play as well as it can after the action. They used to
+  have it play its average strategy, which is an even split where the combo
+  never goes, so an action a combo almost never takes could look far too bad.
+  Strategies, exploitability, reach, `root_values` and preflop results are
+  unchanged.
 
 ## 0.7.0 (2026-12-26)
 

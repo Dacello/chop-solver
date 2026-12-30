@@ -14,9 +14,10 @@ pub struct ComboReport {
     pub reach: f32,
     /// Average strategy, in the order of the node's actions.
     pub strategy: Vec<f32>,
-    /// EV of each action in chips from the start of the spot, with both
-    /// players on their average strategies afterwards. None when no opponent
-    /// combo reaches the node.
+    /// EV of each action in chips from the start of the spot, against the
+    /// opponents' average strategies. After a turn or river action the combo
+    /// plays its best response, and after a preflop one its average
+    /// strategy. None when no opponent combo reaches the node.
     pub ev: Vec<Option<f32>>,
 }
 
@@ -152,7 +153,7 @@ pub fn report(g: &Game, root: &Node, line: &[String]) -> Result<NodeReport, Stri
     let none = 1e-6 * total.max(f32::MIN_POSITIVE);
     let mut values = vec![vec![0.0f32; m]; actions.len()];
     for (k, child) in children.iter().enumerate() {
-        value(g, child, Mode::Average, p, &reach[o], &mut values[k]);
+        value(g, child, Mode::Best, p, &reach[o], &mut values[k]);
     }
     let combos = (0..m)
         .map(|h| {

@@ -68,7 +68,8 @@ fn reports_root_values_for_both_players() {
 }
 
 /// On a flop, the first player's root value is its strategy's mix of the
-/// action EVs, and the two players' values add up to the pot.
+/// action EVs, short of what better play later could gain, and the two
+/// players' values add up to the pot.
 #[test]
 fn flop_root_values_add_up_to_the_pot() {
     let (board, oop, ip) = ("Ks 7s 2s", "AA,77,KQs,As5s", "QQ,KJs:0.5,65s");
@@ -80,6 +81,7 @@ fn flop_root_values_add_up_to_the_pot() {
     )))
     .unwrap();
     let values = out.root_values.as_ref().unwrap();
+    let (mut gained, mut dealt) = (0.0, 0.0);
     for (combo, value) in out.nodes[0].combos.iter().zip(&values[0]) {
         assert_eq!(combo.cards, value.cards);
         let mixed: f32 = combo
@@ -88,13 +90,13 @@ fn flop_root_values_add_up_to_the_pot() {
             .zip(&combo.ev)
             .map(|(s, ev)| s * ev.unwrap())
             .sum();
-        assert!(
-            (mixed - value.ev.unwrap()).abs() < 1e-3,
-            "{}: {mixed} vs {:?}",
-            combo.cards,
-            value.ev
-        );
+        let gain = mixed - value.ev.unwrap();
+        assert!(gain > -1e-3, "{}: {mixed} vs {:?}", combo.cards, value.ev);
+        gained += combo.weight * gain;
+        dealt += combo.weight;
     }
+    // both players' gains are within the target, 0.5% of a pot of 10 each on average
+    assert!(gained / dealt < 0.1, "{}", gained / dealt);
     let flop = parse_board(board).unwrap();
     let ranges = [parse_range(oop, &flop).unwrap(), parse_range(ip, &flop).unwrap()];
     let (mut total, mut deals) = ([0.0f64; 2], 0.0f64);
@@ -585,4 +587,30 @@ fn stops_at_the_deadline() {
     let out = solve(&s).unwrap();
     assert_eq!(out.stopped, chop_solver::solve::Stop::Deadline);
     assert!(out.seconds < 2.0);
+}
+
+/// Kings that raise all in every time are worth about as much calling, with
+/// 7.4 left for the river: a hand that never calls still plays the river well.
+#[test]
+fn a_call_a_hand_never_makes_is_valued_with_good_play_after_it() {
+    let out = solve(&spot(
+        r#"{"board": "5s 8d Js 8h", "pot": 37.1, "stack": 55.1,
+            "oop_range": "22+,A2s+,K6s+,Q8s+,J8s+,T7s+,97s+,86s+,75s+,64s+,53s+,43s,A7o+,A5o,K9o+,Q9o+,J9o+,T8o+,98o",
+            "ip_range": "22+,ATs+,A9s,A5s,KTs+,QTs+,JTs,T9s,98s,87s,76s,65s,AQo,KQo",
+            "turn": {"bet": [33, 66, 125], "bet_chips": [15.9], "raise": [300], "raise_chips": [47.7]},
+            "river": {"bet": [66], "raise": [300]},
+            "target_exploitability": 0.3, "max_iterations": 1000, "threads": 2,
+            "lines": [["check", "bet:15.9", "raise:47.7"]]}"#,
+    ))
+    .unwrap();
+    let kings = out.nodes[0]
+        .combos
+        .iter()
+        .find(|c| c.cards == "KsKd" || c.cards == "KdKs")
+        .unwrap();
+    let [_, call, shove] = kings.ev[..] else {
+        panic!("{:?}", out.nodes[0].actions)
+    };
+    assert!(kings.strategy[1] < 0.01, "{:?}", kings.strategy);
+    assert!((shove.unwrap() - call.unwrap()).abs() < 1.0, "{:?}", kings.ev);
 }

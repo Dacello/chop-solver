@@ -464,7 +464,7 @@ fn report(g: &Game, root: &Tree, start: &Reach, line: &[String]) -> Result<NodeR
     let p = *player;
     let n = g.hands[p].len();
     let strategy = averaged(sum, actions.len(), n);
-    let values: Vec<Vec<f32>> = children.iter().map(|c| value(g, c, p, &reach).average).collect();
+    let values: Vec<Vec<f32>> = children.iter().map(|c| value(g, c, p, &reach).best).collect();
     let mut dealt = vec![0.0; n];
     deals(p, &g.hands, views(&reach), &mut dealt);
     let most = dealt.iter().copied().fold(f32::MIN_POSITIVE, f32::max);

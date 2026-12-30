@@ -367,8 +367,12 @@ which suit swaps a lock keeps. Three-player spots refuse locks.
 - `player` is 0 for OOP and 1 for IP. `opponent_reach` is the share of the
   opponent's range weight that reaches the node.
 - For each combo, `strategy` and `ev` follow the order of `actions`. EVs are
-  chips from the start of the spot, with both players on their average
-  strategies afterwards, and `null` when no opponent combo reaches the node.
+  chips from the start of the spot, and `null` when no opponent combo reaches
+  the node. The opponent plays their average strategy and the combo plays as
+  well as it can afterwards, since a combo that never takes an action has no
+  strategy of its own after it.
+- An action the player's whole range almost never takes can still have an EV
+  that is far off, because the opponent has hardly learned to answer it.
 
 With `"root_values": true` the output also has `root_values`: the
 out-of-position player's combos, then the in-position player's, each with
@@ -381,10 +385,11 @@ its EV at the start of the spot.
 ]
 ```
 
-`ev` is in chips from the start of the spot with both players on their
-average strategies, and `null` when the opponent's range has no hand the
-combo can be dealt against. Weighted by the hands each combo can be dealt
-against, the two players' values add up to the pot.
+This `ev` is in chips from the start of the spot with both players on their
+average strategies, so it can be a little under the mix of the combo's action
+EVs. It is `null` when the opponent's range has no hand the combo can be
+dealt against. Weighted by the hands each combo can be dealt against, the two
+players' values add up to the pot.
 
 ## Preflop shove or fold
 
@@ -729,7 +734,8 @@ as a heads-up solve does, with these differences:
   `exploitability_pct` is their mean.
 - `values` is each player's value in chips. They add up to the pot.
 - At a node, `opponent_reach` is the product of the other two players'
-  shares, and EVs are against both of them on their average strategies.
+  shares, and EVs are against both of them on their average strategies,
+  with the combo playing as well as it can after the action.
 
 With three players, regret minimization isn't known to reach a Nash
 equilibrium, an equilibrium needn't be unique, and playing one doesn't

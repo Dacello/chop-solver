@@ -6,6 +6,7 @@ mod common;
 
 use chop_solver::preflop::deep::{solve_deep, DeepSpot};
 use chop_solver::preflop::{solve_preflop, PreflopSpot};
+use chop_solver::shove::{solve_shove, ShoveSpot};
 use chop_solver::solve::{solve, Solution};
 use chop_solver::three::solve::{solve_three, ThreeSolution};
 use chop_solver::three::ThreeSpot;
@@ -104,5 +105,15 @@ fn small_solves_match_their_record() {
     );
     let spot: DeepSpot = serde_json::from_value(deep).unwrap();
     record.add("preflop_deep", &solve_deep(&spot).unwrap());
+
+    let shove = json!({
+        "stacks": [15, 10], "blinds": [0.5, 1], "antes": [0, 1], "folded_stacks": [6, 6],
+        "target_exploitability": 0, "max_iterations": 100
+    });
+    let prizes = json!({"prizes": [500, 300, 200]});
+    for (name, spot) in [("shove", shove.clone()), ("shove_prizes", with(shove, prizes))] {
+        let spot: ShoveSpot = serde_json::from_value(spot).unwrap();
+        record.add(name, &solve_shove(&spot).unwrap());
+    }
     record.check();
 }

@@ -4,6 +4,7 @@ use chop_solver::solve::{solve, NodeReport, Stop};
 use chop_solver::spot::Spot;
 use chop_solver::three::values::{deals, Hands};
 use chop_solver::three::{solve::solve_three, ThreeSpot};
+use chop_solver::tree::Kind;
 
 fn three(json: &str) -> ThreeSpot {
     serde_json::from_str(json).unwrap()
@@ -244,4 +245,22 @@ fn refuses_turns_it_cannot_solve() {
     assert!(solve_three(&donk)
         .unwrap_err()
         .contains("turn menu takes no donk"));
+}
+
+/// A hand can always give up after calling, so no call loses more than the
+/// chips it adds, however rarely the hand makes it.
+#[test]
+fn a_call_never_loses_more_than_it_adds() {
+    let json = THREE_WAY.replace("[60, 25, 90]", "[60, 60, 60]");
+    let out = solve_three(&three(&json)).unwrap();
+    let node = out.nodes.iter().find(|n| n.line == ["bet:13.2"]).unwrap();
+    assert_eq!(node.actions[1].kind, Kind::Call);
+    for combo in &node.combos {
+        assert!(
+            combo.ev[1].unwrap() > -13.2 - 1e-3,
+            "{} {:?}",
+            combo.cards,
+            combo.ev
+        );
+    }
 }

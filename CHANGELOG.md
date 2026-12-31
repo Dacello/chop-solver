@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- `chop-solver shove` and `shove::solve_shove` solve blind against blind,
+  shove or fold, with a stack for each player and antes. Results are worth
+  chips, or prize money when the spot has `prizes`. The output reports what
+  each player could gain by changing only their own play.
+  Payouts where two places win the same or nearly the same, and prizes with
+  both stacks over 40 big blinds, are refused for now.
+- `icm::prize_money` gives each player's expected prize from the stacks.
+- The EVs of actions in postflop spots move, heads-up and three-player. They
+  now have the combo play as well as it can after the action. They used to
+  have it play its average strategy, which is an even split where the combo
+  never goes, so an action a combo almost never takes could look far too bad.
+  Strategies, exploitability, reach, `root_values` and preflop results are
+  unchanged.
+
 ## 0.7.0 (2026-12-26)
 
 - Node locking: a heads-up spot takes `locks`, each fixing one player's

@@ -1,12 +1,13 @@
 use chop_solver::preflop::deep::{solve_deep, DeepSpot};
 use chop_solver::preflop::{solve_preflop, PreflopSpot};
+use chop_solver::shove::{solve_shove, ShoveSpot};
 use chop_solver::solve::{estimate, solve};
 use chop_solver::spot::Spot;
 use chop_solver::three::{solve::solve_three, ThreeSpot};
 use serde::de::DeserializeOwned;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: chop-solver solve SPOT.json [--threads N]\n       chop-solver estimate SPOT.json\n       chop-solver preflop SPOT.json [--threads N]\n       chop-solver preflop-deep SPOT.json [--threads N]\n       chop-solver three SPOT.json [--threads N]";
+const USAGE: &str = "usage: chop-solver solve SPOT.json [--threads N]\n       chop-solver estimate SPOT.json\n       chop-solver preflop SPOT.json [--threads N]\n       chop-solver preflop-deep SPOT.json [--threads N]\n       chop-solver three SPOT.json [--threads N]\n       chop-solver shove SPOT.json";
 
 fn read<T: DeserializeOwned>(path: &str) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -63,6 +64,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let spot: ThreeSpot = read(path)?;
             json(&pooled(args, spot.threads, || solve_three(&spot))?)
         }
+        "shove" => json(&solve_shove(&read::<ShoveSpot>(path)?)?),
         _ => Err(USAGE.into()),
     }
 }
